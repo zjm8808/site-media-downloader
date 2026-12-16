@@ -7,10 +7,11 @@ from . import config, scraper
 
 
 def crawl_browser(start_url: str, max_depth: int, max_pages: int,
-                  on_log=None) -> scraper.ScrapeResult:
+                  on_log=None, on_progress=None) -> scraper.ScrapeResult:
     """用无头浏览器逐页渲染后抓取媒体链接与同域页面链接。
 
     相比 requests，能拿到 JS 渲染后 DOM 里出现的资源。
+    on_progress(discovered: int) 每页解析后回调当前已发现媒体总数。
     """
     result = scraper.ScrapeResult()
     visited: set[str] = set()
@@ -57,6 +58,8 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
 
                     if on_log:
                         on_log(f"已抓取页面 {len(visited)} 个，发现媒体 {len(result.media)} 个")
+                    if on_progress:
+                        on_progress(len(result.media))
                 except Exception as exc:  # noqa: BLE001
                     result.errors.append(f"{type(exc).__name__}: {url}")
         finally:
