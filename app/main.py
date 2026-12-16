@@ -6,6 +6,7 @@ import threading
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urlparse
 
 import requests
 from fastapi import FastAPI
@@ -13,9 +14,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, downloader, scraper
+from . import browser_crawler, config, downloader, scraper
 
-app = FastAPI(title="Site Media Downloader", version="1.0.0")
+app = FastAPI(title="Site Media Downloader", version=config.APP_VERSION)
 
 os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
 
@@ -29,6 +30,10 @@ class TaskCreate(BaseModel):
     max_pages: int | None = None
     concurrency: int | None = None
     types: list[str] = ["image", "video"]
+    min_width: int = 0          # 图片最小宽度 px
+    min_height: int = 0         # 图片最小高度 px
+    min_image_kb: float = 0     # 图片最小大小 KB
+    min_video_mb: float = 0     # 视频最小大小 MB
 
 
 def _new_task(url: str, body: TaskCreate) -> dict:
@@ -40,6 +45,10 @@ def _new_task(url: str, body: TaskCreate) -> dict:
         "max_pages": body.max_pages or config.DEFAULT_MAX_PAGES,
         "concurrency": body.concurrency or config.DEFAULT_CONCURRENCY,
         "types": body.types,
+        "min_width": body.min_width or 0,
+        "min_height": body.min_height or 0,
+        "min_image_bytes": int((body.min_image_kb or 0) * 1024),
+        "min_video_bytes": int((body.min_video_mb or 0) * 1024 * 1024),
         "logs": [],
         "items": [],
         "errors": [],
@@ -47,6 +56,7 @@ def _new_task(url: str, body: TaskCreate) -> dict:
         "media_total": 0,
         "ok": 0,
         "skipped": 0,
+        "filtered": 0,
         "failed": 0,
         "dest_dir": None,
     }
@@ -56,7 +66,7 @@ def _run_task(task_id: str) -> None:
     task = tasks[task_id]
     try:
         task["status"] = "scraping"
-        result = scraper.crawl(
+        result = browser_crawler.crawl_browser(
             task["url"],
             task["max_depth"],
             task["max_pages"],
@@ -65,37 +75,49 @@ def _run_task(task_id: str) -> None:
         task["pages"] = result.pages
         task["errors"] = result.errors
 
-        media = {u: t for u, t in result.media.items() if t in task["types"]}
+        media = {u: info for u, info in result.media.items()
+                 if info["type"] in task["types"]}
         task["media_total"] = len(media)
         task["status"] = "downloading"
 
-        dest_dir = os.path.join(config.DOWNLOAD_DIR, task_id)
+        dest_dir = config.DOWNLOAD_DIR
         os.makedirs(dest_dir, exist_ok=True)
         task["dest_dir"] = dest_dir
+        domain = urlparse(task["url"]).netloc
 
         session = requests.Session()
 
-        def on_item(url: str, path, size: int, status: str, error) -> None:
+        def on_item(url: str, path, size: int, status: str, error,
+                    width, height, title) -> None:
             rel = None
             if path:
                 rel = os.path.relpath(path, config.DOWNLOAD_DIR).replace(os.sep, "/")
             with tasks_lock:
                 task["items"].append(
                     {"url": url, "rel": rel, "path": path, "size": size,
-                     "status": status, "error": error}
+                     "status": status, "error": error,
+                     "width": width, "height": height, "title": title}
                 )
                 if status == "ok":
                     task["ok"] += 1
                 elif status == "skip":
                     task["skipped"] += 1
+                elif status == "filtered":
+                    task["filtered"] += 1
                 else:
                     task["failed"] += 1
 
         with ThreadPoolExecutor(max_workers=task["concurrency"]) as pool:
-            futures = [
-                pool.submit(downloader.download_one, url, dest_dir, i, session, on_item)
-                for i, url in enumerate(media.keys(), start=1)
-            ]
+            futures = []
+            for i, (media_url, info) in enumerate(media.items(), start=1):
+                futures.append(pool.submit(
+                    downloader.download_one,
+                    media_url, dest_dir, i, session, on_item,
+                    domain=domain, title=info["title"], mtype=info["type"],
+                    min_width=task["min_width"], min_height=task["min_height"],
+                    min_image_bytes=task["min_image_bytes"],
+                    min_video_bytes=task["min_video_bytes"],
+                ))
             for fut in as_completed(futures):
                 fut.result()
 
@@ -118,7 +140,7 @@ def create_task(body: TaskCreate):
 def _summary(task: dict) -> dict:
     return {k: task[k] for k in (
         "id", "status", "url", "max_depth", "max_pages", "concurrency",
-        "media_total", "ok", "skipped", "failed", "dest_dir",
+        "media_total", "ok", "skipped", "filtered", "failed", "dest_dir",
     )}
 
 
@@ -138,17 +160,17 @@ def get_task(task_id: str):
 @app.get("/api/tasks/{task_id}/zip")
 def download_zip(task_id: str):
     task = tasks.get(task_id)
-    if not task or not task["dest_dir"]:
-        return JSONResponse({"error": "任务不存在或尚无文件"}, status_code=404)
+    if not task:
+        return JSONResponse({"error": "任务不存在"}, status_code=404)
 
-    dest_dir = task["dest_dir"]
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        for root, _, files in os.walk(dest_dir):
-            for name in files:
-                full = os.path.join(root, name)
-                arc = os.path.relpath(full, dest_dir)
-                zf.write(full, arc)
+        for item in task["items"]:
+            if item["status"] != "ok" or not item["rel"]:
+                continue
+            full = os.path.join(config.DOWNLOAD_DIR, item["rel"].replace("/", os.sep))
+            if os.path.isfile(full):
+                zf.write(full, item["rel"])
     buffer.seek(0)
 
     return StreamingResponse(
