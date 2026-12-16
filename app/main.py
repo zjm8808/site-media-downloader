@@ -184,6 +184,7 @@ def _new_task(url: str, body: TaskCreate) -> dict:
         "items": [],
         "errors": [],
         "pages": [],
+        "stop": False,
         "media_total": 0,
         "ok": 0,
         "skipped": 0,
@@ -238,6 +239,8 @@ def _run_task(task_id: str) -> None:
             for media_url, mtype in page_media.items():
                 if mtype not in task["types"]:
                     continue
+                if task["stop"]:
+                    return
                 with tasks_lock:
                     counter["i"] += 1
                     idx = counter["i"]
@@ -258,9 +261,17 @@ def _run_task(task_id: str) -> None:
             on_log=lambda m: task["logs"].append(m),
             on_progress=on_progress,
             on_media=on_media,
+            should_stop=lambda: task["stop"],
         )
         task["pages"] = result.pages
         task["errors"] = result.errors
+
+        if task["stop"]:
+            # 收到停止：不再等待未提交项，已在下载的项尽量写完
+            task["status"] = "stopped"
+            task["logs"].append("任务已被手动停止")
+            pool.shutdown(wait=False)
+            return
 
         # 爬虫结束，等待已提交的下载全部完成
         task["status"] = "downloading"
@@ -401,6 +412,18 @@ def get_task(task_id: str):
     if not task:
         return JSONResponse({"error": "任务不存在"}, status_code=404)
     return task
+
+
+@app.post("/api/tasks/{task_id}/stop")
+def stop_task(task_id: str):
+    """请求停止正在运行的任务：置停止标志，爬虫与下载提交循环据此中止。"""
+    task = tasks.get(task_id)
+    if not task:
+        return JSONResponse({"error": "任务不存在"}, status_code=404)
+    if task["status"] in ("done", "error", "stopped"):
+        return JSONResponse({"error": "任务已结束，无需停止"}, status_code=400)
+    task["stop"] = True
+    return {"ok": True, "stopped": task_id}
 
 
 @app.get("/api/tasks/{task_id}/zip")
