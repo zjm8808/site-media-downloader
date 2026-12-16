@@ -1,0 +1,95 @@
+# Site Media Downloader（站点媒体批量下载器）
+
+一个可在群晖 Docker 中运行的轻量 Web 服务：输入站点首页，自动递归抓取**同域**页面中的图片、视频直链，并并发批量下载到群晖挂载目录，网页内可预览、可打包 ZIP 下载。
+
+- 后端：Python 3.11 + FastAPI
+- 前端：单页面 HTML（无构建步骤）
+- 打包：Docker / docker-compose，群晖 Container Manager 可直接导入
+
+> **免责声明**：本工具仅用于下载你**有权获取**的资源。使用前请遵守目标站点的 `robots.txt`、服务条款及相关版权法律，因违规下载造成的责任由使用者自行承担。
+
+## 功能
+
+- 输入首页 URL，BFS 同域递归抓取（深度、页面数可限）
+- 识别 `<img>`、`srcset`、`<video>/<source>`、`og:image/og:video`、媒体直链 `<a>`
+- 图片 / 视频类型可勾选过滤
+- 线程池并发下载，已存在文件自动跳过，失败记录原因
+- 网页实时查看进度、日志、文件预览，一键打包 ZIP
+
+## 目录结构
+
+```
+site-media-downloader/
+├── app/
+│   ├── main.py          # FastAPI 路由与任务管理
+│   ├── scraper.py       # 页面递归抓取与媒体链接提取
+│   ├── downloader.py   # 并发下载与文件命名
+│   ├── config.py        # 环境变量与扩展名配置
+│   └── static/index.html
+├── Dockerfile
+├── docker-compose.yml
+├── requirements.txt
+└── README.md
+```
+
+## 群晖部署（推荐 docker-compose）
+
+### 方式一：SSH + compose
+
+1. 把本仓库文件上传到群晖，例如 `/volume1/docker/site-media-downloader`。
+2. 编辑 `docker-compose.yml`，把 `./downloads` 左侧改成你希望保存媒体的目录，例如：
+
+   ```yaml
+   volumes:
+     - /volume1/media/downloads:/data/downloads
+   ```
+
+3. SSH 登录群晖，进入目录后启动：
+
+   ```bash
+   cd /volume1/docker/site-media-downloader
+   docker compose up -d --build
+   ```
+
+4. 浏览器访问：`http://群晖IP:8090`（端口可在 compose 的 `ports` 中修改）。
+
+### 方式二：Container Manager（图形界面）
+
+1. 上传源码目录到群晖。
+2. 打开 Container Manager → 项目 → 新增，选择该目录，使用自带的 `docker-compose.yml`。
+3. 确认挂载目录与端口后构建启动。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MAX_DEPTH` | `3` | 递归抓取深度，`1` 表示只抓首页 |
+| `MAX_PAGES` | `200` | 最多抓取页面数，避免整站过大 |
+| `CONCURRENCY` | `8` | 下载并发线程数 |
+| `REQUEST_TIMEOUT` | `15` | 单个请求超时（秒） |
+
+## 接口说明
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/tasks` | 创建下载任务，JSON：`url`、`max_depth`、`max_pages`、`concurrency`、`types` |
+| `GET` | `/api/tasks` | 任务列表（摘要） |
+| `GET` | `/api/tasks/{id}` | 任务详情（进度、日志、文件列表） |
+| `GET` | `/api/tasks/{id}/zip` | 将任务下载结果打包 ZIP |
+| 静态 | `/files/...` | 已下载文件的在线预览/访问 |
+
+## 本地开发（可选）
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# Linux:   source .venv/bin/activate
+pip install -r requirements.txt
+DOWNLOAD_DIR=./downloads uvicorn app.main:app --reload --port 8090
+```
+
+## 已知限制
+
+- 仅抓取 HTML 页面中静态出现的媒体链接；纯前端 JS 动态渲染（SPA）内容可能抓不到。
+- 不解析 B站/抖音等需要登录或签名的视频站点；如需这类能力需另行集成 `yt-dlp`。
+- 站点有反爬、防盗链（Referer / Cookie）时，部分资源可能下载失败，错误原因会在任务列表中标注。
