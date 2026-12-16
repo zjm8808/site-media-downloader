@@ -1,6 +1,6 @@
 # Site Media Downloader（站点媒体批量下载器）
 
-当前版本：**v1.5.0**
+当前版本：**v1.6.4**
 
 一个可在群晖 Docker 中运行的轻量 Web 服务：输入站点首页，无头浏览器自动递归抓取**同域**页面中的图片、视频直链，并并发批量下载到群晖挂载目录，网页内可预览、可打包 ZIP 下载。
 
@@ -81,12 +81,14 @@ site-media-downloader/
 | `POST` | `/api/setup` | 首次初始化：`password`、`confirm`，成功返回会话 `token` |
 | `POST` | `/api/auth` | 登录：`password`，成功返回会话 `token` |
 | `POST` | `/api/change-password` | 登录态修改密码：`old_password`、`new_password`、`confirm`；改密后清空所有会话需重新登录 |
-| `POST` | `/api/tasks` | 创建下载任务，JSON：`url`、`max_depth`、`max_pages`、`concurrency`、`types`、`min_width`、`min_height`、`min_image_kb`、`min_video_mb` |
+| `POST` | `/api/tasks` | 创建下载任务，JSON：`url`、`max_depth`、`max_pages`、`concurrency`、`types`、`min_width`、`min_height`、`min_image_kb`、`min_video_mb`、`mode`（`incremental` 仅增量跳过已存在 / `overwrite` 全部重下覆盖，默认 `incremental`） |
 | `GET` | `/api/tasks` | 任务列表（摘要） |
 | `GET` | `/api/tasks/{id}` | 任务详情（进度、日志、文件列表） |
 | `GET` | `/api/tasks/{id}/zip` | 将任务下载结果打包 ZIP |
+| `POST` | `/api/tasks/{id}/stop` | 请求停止正在运行的任务：置停止标志，爬虫与下载提交循环据此中止；已下载文件保留 |
 | `GET` | `/api/history` | 持久化的历史下载站点记录（最新在前） |
 | `GET` | `/api/history/{id}` | 单条历史记录及其文件摘要 |
+| `DELETE` | `/api/history/{id}` | 删除指定的单条历史记录（同站点其他记录、已下载文件与清单均保留在磁盘上） |
 | 静态 | `/files/...` | 已下载文件的在线预览/访问 |
 
 ## 本地开发（可选）
@@ -109,6 +111,12 @@ DOWNLOAD_DIR=./downloads uvicorn app.main:app --reload --port 8090
 
 | 版本 | 说明 |
 | --- | --- |
+| v1.6.4 | 任务运行中新增「停止任务」按钮：后端停止标志 + `POST /api/tasks/{id}/stop` 接口，爬虫 BFS 循环与下载提交循环检查中止；停止后状态标记「已停止」，已下载文件保留，未抓取/未下载资源中止 |
+| v1.6.3 | 修正历史记录删除逻辑：只移除选中的那一条记录，不再按站点域名整站清除；同站点其他历史记录、已下载媒体文件与本站清单均保留 |
+| v1.6.2 | 历史站点列表支持删除记录：删除前弹窗二次确认，已下载的媒体文件和本站清单保留在磁盘上 |
+| v1.6.1 | 新增已下载资源清单 `.downloaded.json`（URL 级持久化日志，按站点分目录存放在各站点根目录下，重启不丢）：增量模式下载前自动比对本站清单，已下载过的资源直接跳过、不再重复请求；下载成功后回写清单；覆盖模式下载后更新清单 |
+| v1.6.0 | 二次下载同一站点可选下载方式：`incremental` 仅下载更新（跳过已存在文件，默认）/ `overwrite` 全部重下并覆盖已有；任务详情与历史记录标注本次模式 |
+| v1.5.1 | 修复未初始化窗口期接口裸奔：鉴权中间件始终生效，未初始化时除登录/初始化/页面外一律 401；锁定为仅首次可设置一次密码，禁止二次注册；登录会话仅保留最近 5 个 |
 | v1.5.0 | 鉴权改为自带账号体系：首次进入引导设置初始密码（PBKDF2 哈希存 `.auth.json`），之后凭密码登录；主界面可修改密码，改密后清空会话强制重新登录；API 与文件访问携带 Bearer Token 校验 |
 | v1.4.0 | 增加可选访问口令（AUTH_TOKEN）鉴权：启用后页面需输口令，API 与文件访问携带 Bearer Token；下载文件统一收纳到专属根目录 `media-downloads`，不再堆在 video 根目录；改为边抓取边下载，每页媒体即时进入下载线程池，不再等整站爬完再统一下载，避免媒体列表堆积卡死；目录层级精简为 `域名/标题/文件`，去掉重复的网站 host 层 |
 | v1.3.1 | 修复抓取阶段媒体总数一直显示 0 的问题：爬虫每抓完一页即把已发现媒体数实时回写任务，页面统计随抓取实时增长（成功/失败等下载统计仍在下载阶段更新） |
