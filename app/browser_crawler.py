@@ -32,7 +32,15 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
                 visited.add(url)
 
                 try:
-                    page.goto(url, wait_until="networkidle", timeout=config.REQUEST_TIMEOUT * 1000)
+                    # 不等 networkidle：部分站点有持续异步请求会一直达不到空闲；
+                    # DOM 解析完成即继续，再留短暂时间让懒加载 / JS 渲染。
+                    try:
+                        page.goto(url, wait_until="domcontentloaded",
+                                  timeout=config.REQUEST_TIMEOUT * 1000)
+                        page.wait_for_timeout(1500)
+                    except Exception:
+                        # 即使导航超时，也尝试取当前已渲染内容继续解析
+                        pass
                     html = page.content()
                     soup = BeautifulSoup(html, "html.parser")
                     result.pages.append(url)

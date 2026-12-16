@@ -11,7 +11,7 @@ from . import config
 
 # 脚本 / 样式文本里出现的媒体链接（绝对、协议相对、相对路径均可）
 _MEDIA_RE = re.compile(
-    r'(?:https?:)?//[^\s"'<>\\)(]+|'
+    r'(?:https?:)?//[^\s"\'<>\\)(]+|'
     r'[\w./-]+\.(?:jpe?g|png|gif|webp|bmp|svg|avif|ico|mp4|webm|mov|mkv|avi|m4v|ts|flv)',
     re.I,
 )
