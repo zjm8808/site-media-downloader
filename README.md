@@ -1,6 +1,6 @@
 # Site Media Downloader（站点媒体批量下载器）
 
-当前版本：**v1.2.0**
+当前版本：**v1.3.0**
 
 一个可在群晖 Docker 中运行的轻量 Web 服务：输入站点首页，无头浏览器自动递归抓取**同域**页面中的图片、视频直链，并并发批量下载到群晖挂载目录，网页内可预览、可打包 ZIP 下载。
 
@@ -19,6 +19,7 @@
 - 图片 / 视频类型可勾选过滤
 - 线程池并发下载，已存在文件自动跳过，失败记录原因
 - 网页实时查看进度、日志、文件预览，一键打包 ZIP
+- 历史下载站点记录持久化，页面可回看历史站点与成功/失败统计
 
 ## 目录结构
 
@@ -28,7 +29,7 @@ site-media-downloader/
 │   ├── main.py            # FastAPI 路由与任务管理
 │   ├── scraper.py         # 页面解析、媒体/链接提取
 │   ├── browser_crawler.py # Playwright 无头浏览器 BFS 抓取
-│   ├── downloader.py       # 并发下载、尺寸/大小过滤与命名
+│   ├── downloader.py      # 并发下载、尺寸/大小过滤与命名
 │   ├── config.py          # 版本号、环境变量与扩展名配置
 │   └── static/index.html
 ├── Dockerfile
@@ -42,7 +43,7 @@ site-media-downloader/
 ### 方式一：SSH + compose
 
 1. 把本仓库文件上传到群晖，例如 `/volume1/docker/site-media-downloader`。
-2. 编辑 `docker-compose.yml`，把 `./downloads` 左侧改成你希望保存媒体的目录，例如：
+2. 编辑 `docker-compose.yml`，把左侧挂载目录改成你希望保存媒体的目录，例如：
 
    ```yaml
    volumes:
@@ -81,6 +82,8 @@ site-media-downloader/
 | `GET` | `/api/tasks` | 任务列表（摘要） |
 | `GET` | `/api/tasks/{id}` | 任务详情（进度、日志、文件列表） |
 | `GET` | `/api/tasks/{id}/zip` | 将任务下载结果打包 ZIP |
+| `GET` | `/api/history` | 持久化的历史下载站点记录（最新在前） |
+| `GET` | `/api/history/{id}` | 单条历史记录及其文件摘要 |
 | 静态 | `/files/...` | 已下载文件的在线预览/访问 |
 
 ## 本地开发（可选）
@@ -103,6 +106,8 @@ DOWNLOAD_DIR=./downloads uvicorn app.main:app --reload --port 8090
 
 | 版本 | 说明 |
 | --- | --- |
+| v1.3.0 | 新增历史下载站点记录：任务结束后把站点统计与文件摘要持久化到下载卷下的 `.history.json`，容器重启不丢失，页面可回看历史站点与成功/失败统计 |
+| v1.2.1 | 修复浏览器等待 networkidle 导致持续异步请求站点超时、抓不到资源的问题：改为 DOM 加载完成即解析并短暂等待渲染，导航超时也容错取当前内容 |
 | v1.2.0 | 接入 Playwright 无头浏览器渲染抓取；下载目录改为 `站点域名/页面标题/`；新增图片最小宽高、图片/视频最小大小阈值过滤；补充懒加载、CSS 背景图、脚本内媒体链接提取；补充 ID 属性拼接详情链接的启发式规则 |
 | v1.1.0 | 任务线程化、BFS 递归抓取、线程池并发下载、ZIP 打包、单页前端 |
 | v1.0.0 | 初版 FastAPI 后端与基础下载能力 |

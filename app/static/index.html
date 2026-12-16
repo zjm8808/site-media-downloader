@@ -51,7 +51,7 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.2.0</span></h1>
+  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.3.0</span></h1>
   <p class="tip">输入站点首页，无头浏览器自动递归抓取同域页面中的图片 / 视频；保存目录为
     <code>站点域名/页面标题/</code>。可设置图片最小宽高、最小大小和视频最小大小进行过滤。
     请仅下载你有权获取的资源，并遵守站点版权与 robots 规则。</p>
@@ -97,6 +97,19 @@
         <tr><th>预览</th><th>文件 / 文件夹</th><th>尺寸</th><th>大小</th><th>状态</th><th>来源</th></tr>
       </thead>
       <tbody id="file-list"></tbody>
+    </table>
+  </div>
+
+  <div class="card" id="history-card">
+    <div class="toolbar">
+      <b>历史下载站点</b>
+      <button type="button" class="secondary" id="refresh-history">刷新</button>
+    </div>
+    <table>
+      <thead>
+        <tr><th>完成时间</th><th>站点</th><th>总数</th><th>成功</th><th>跳过</th><th>已过滤</th><th>失败</th><th>状态</th></tr>
+      </thead>
+      <tbody id="history-list"></tbody>
     </table>
   </div>
 </div>
@@ -149,6 +162,7 @@ async function poll() {
     clearInterval(pollTimer);
     $("start-btn").disabled = false;
     $("zip-btn").disabled = t.ok === 0;
+    loadHistory();
   }
 }
 
@@ -194,6 +208,33 @@ $("task-form").addEventListener("submit", submitTask);
 $("zip-btn").addEventListener("click", () => {
   if (currentTaskId) window.location = `/api/tasks/${currentTaskId}/zip`;
 });
+
+async function loadHistory() {
+  try {
+    const resp = await fetch("/api/history");
+    const records = await resp.json();
+    const tbody = $("history-list");
+    tbody.innerHTML = "";
+    if (!records.length) {
+      tbody.innerHTML = '<tr><td colspan="8" class="muted">暂无历史记录</td></tr>';
+      return;
+    }
+    records.forEach(r => {
+      const tr = document.createElement("tr");
+      const statusText = { done: "完成", error: "失败" }[r.status] || r.status;
+      const time = (r.finished_at || "").replace("T", " ");
+      tr.innerHTML = `<td class="muted">${time}</td>
+        <td><a href="${r.url}" target="_blank">${r.domain}</a><div class="muted">${r.url}</div></td>
+        <td>${r.media_total}</td><td style="color:var(--ok)">${r.ok}</td>
+        <td class="muted">${r.skipped}</td><td style="color:#b45309">${r.filtered}</td>
+        <td class="err-text">${r.failed}</td><td>${statusText}</td>`;
+      tbody.appendChild(tr);
+    });
+  } catch (e) { console.error("history", e); }
+}
+
+$("refresh-history").addEventListener("click", loadHistory);
+loadHistory();
 </script>
 </body>
 </html>
