@@ -19,7 +19,7 @@
             padding: 18px; margin-top: 18px; }
     form .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
     label { font-size: 13px; color: var(--muted); }
-    input[type=text], input[type=number] {
+    input[type=text], input[type=number], input[type=password] {
       border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font-size: 14px;
     }
     input[type=text] { flex: 1 1 320px; }
@@ -45,85 +45,280 @@
     .muted { color: var(--muted); }
     .err-text { color: var(--err); }
     .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
-    .hidden { display: none; }
+    .hidden { display: none !important; }
     .field { display: flex; flex-direction: column; gap: 4px; }
+    .auth-box { max-width: 380px; margin: 80px auto 0; }
+    .auth-box input[type=password] { width: 100%; }
+    .auth-err { color: var(--err); font-size: 13px; margin-top: 8px; min-height: 18px; }
+    .modal-mask { position: fixed; inset: 0; background: rgba(15,23,42,.4); display: flex;
+                  align-items: center; justify-content: center; z-index: 50; }
+    .modal { background: #fff; border-radius: 12px; padding: 22px; width: 380px; max-width: 92vw; }
+    .modal .row { margin-top: 12px; }
+    .grow { flex: 1; }
   </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.3.0</span></h1>
+  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.5.0</span></h1>
   <p class="tip">输入站点首页，无头浏览器自动递归抓取同域页面中的图片 / 视频；保存目录为
     <code>站点域名/页面标题/</code>。可设置图片最小宽高、最小大小和视频最小大小进行过滤。
     请仅下载你有权获取的资源，并遵守站点版权与 robots 规则。</p>
 
-  <div class="card">
-    <form id="task-form">
-      <div class="row">
-        <input type="text" id="url" placeholder="https://example.com" required>
-        <label>深度 <input type="number" id="max_depth" value="3" min="1" max="10"></label>
-        <label>最多页面 <input type="number" id="max_pages" value="200" min="1" max="2000"></label>
-        <label>并发 <input type="number" id="concurrency" value="4" min="1" max="32"></label>
+  <!-- 首次设置密码卡片 -->
+  <div class="card auth-box hidden" id="setup-card">
+    <div class="toolbar"><b>首次使用：设置访问密码</b></div>
+    <form id="setup-form">
+      <div class="field">
+        <label>设置密码（至少 6 位）</label>
+        <input type="password" id="setup-password" placeholder="请设置密码" autocomplete="new-password">
+      </div>
+      <div class="field" style="margin-top:12px;">
+        <label>确认密码</label>
+        <input type="password" id="setup-confirm" placeholder="再次输入密码" autocomplete="new-password">
       </div>
       <div class="row" style="margin-top:12px;">
-        <div class="field"><label>图片最小宽(px)</label><input type="number" id="min_width" value="0" min="0"></div>
-        <div class="field"><label>图片最小高(px)</label><input type="number" id="min_height" value="0" min="0"></div>
-        <div class="field"><label>图片最小大小(KB)</label><input type="number" id="min_image_kb" value="0" min="0"></div>
-        <div class="field"><label>视频最小大小(MB)</label><input type="number" id="min_video_mb" value="0" min="0"></div>
-        <label><input type="checkbox" name="types" value="image" checked> 图片</label>
-        <label><input type="checkbox" name="types" value="video" checked> 视频</label>
+        <button type="submit" id="setup-btn">创建并进入</button>
       </div>
-      <div class="row" style="margin-top:12px;">
-        <button type="submit" id="start-btn">开始抓取并下载</button>
-        <button type="button" class="secondary" id="zip-btn" disabled>打包下载 ZIP</button>
-      </div>
+      <div class="auth-err" id="setup-err"></div>
     </form>
   </div>
 
-  <div class="card hidden" id="task-card">
-    <div class="toolbar">
-      <span class="status" id="status"></span>
-      <span class="muted" id="task-url"></span>
-    </div>
-    <div class="stats">
-      <span>媒体总数 <b id="stat-total">0</b></span>
-      <span style="color:var(--ok)">成功 <b id="stat-ok">0</b></span>
-      <span class="muted">跳过 <b id="stat-skip">0</b></span>
-      <span style="color:#b45309">已过滤 <b id="stat-filtered">0</b></span>
-      <span class="err-text">失败 <b id="stat-fail">0</b></span>
-    </div>
-    <pre class="log" id="logs"></pre>
-    <table>
-      <thead>
-        <tr><th>预览</th><th>文件 / 文件夹</th><th>尺寸</th><th>大小</th><th>状态</th><th>来源</th></tr>
-      </thead>
-      <tbody id="file-list"></tbody>
-    </table>
+  <!-- 登录卡片 -->
+  <div class="card auth-box hidden" id="login-card">
+    <div class="toolbar"><b>登录</b></div>
+    <form id="login-form">
+      <div class="field">
+        <label>密码</label>
+        <input type="password" id="login-password" placeholder="请输入密码" autocomplete="current-password">
+      </div>
+      <div class="row" style="margin-top:12px;">
+        <button type="submit" id="login-btn">进入</button>
+      </div>
+      <div class="auth-err" id="login-err"></div>
+    </form>
   </div>
 
-  <div class="card" id="history-card">
-    <div class="toolbar">
-      <b>历史下载站点</b>
-      <button type="button" class="secondary" id="refresh-history">刷新</button>
+  <div id="main-ui" class="hidden">
+    <div class="card">
+      <div class="toolbar">
+        <span class="grow"></span>
+        <button type="button" class="secondary" id="change-pwd-btn">修改密码</button>
+      </div>
+      <form id="task-form">
+        <div class="row">
+          <input type="text" id="url" placeholder="https://example.com" required>
+          <label>深度 <input type="number" id="max_depth" value="3" min="1" max="10"></label>
+          <label>最多页面 <input type="number" id="max_pages" value="200" min="1" max="2000"></label>
+          <label>并发 <input type="number" id="concurrency" value="4" min="1" max="32"></label>
+        </div>
+        <div class="row" style="margin-top:12px;">
+          <div class="field"><label>图片最小宽(px)</label><input type="number" id="min_width" value="0" min="0"></div>
+          <div class="field"><label>图片最小高(px)</label><input type="number" id="min_height" value="0" min="0"></div>
+          <div class="field"><label>图片最小大小(KB)</label><input type="number" id="min_image_kb" value="0" min="0"></div>
+          <div class="field"><label>视频最小大小(MB)</label><input type="number" id="min_video_mb" value="0" min="0"></div>
+          <label><input type="checkbox" name="types" value="image" checked> 图片</label>
+          <label><input type="checkbox" name="types" value="video" checked> 视频</label>
+        </div>
+        <div class="row" style="margin-top:12px;">
+          <button type="submit" id="start-btn">开始抓取并下载</button>
+          <button type="button" class="secondary" id="zip-btn" disabled>打包下载 ZIP</button>
+        </div>
+      </form>
     </div>
-    <table>
-      <thead>
-        <tr><th>完成时间</th><th>站点</th><th>总数</th><th>成功</th><th>跳过</th><th>已过滤</th><th>失败</th><th>状态</th></tr>
-      </thead>
-      <tbody id="history-list"></tbody>
-    </table>
+
+    <div class="card hidden" id="task-card">
+      <div class="toolbar">
+        <span class="status" id="status"></span>
+        <span class="muted" id="task-url"></span>
+      </div>
+      <div class="stats">
+        <span>媒体总数 <b id="stat-total">0</b></span>
+        <span style="color:var(--ok)">成功 <b id="stat-ok">0</b></span>
+        <span class="muted">跳过 <b id="stat-skip">0</b></span>
+        <span style="color:#b45309">已过滤 <b id="stat-filtered">0</b></span>
+        <span class="err-text">失败 <b id="stat-fail">0</b></span>
+      </div>
+      <pre class="log" id="logs"></pre>
+      <table>
+        <thead>
+          <tr><th>预览</th><th>文件 / 文件夹</th><th>尺寸</th><th>大小</th><th>状态</th><th>来源</th></tr>
+        </thead>
+        <tbody id="file-list"></tbody>
+      </table>
+    </div>
+
+    <div class="card" id="history-card">
+      <div class="toolbar">
+        <b>历史下载站点</b>
+        <button type="button" class="secondary" id="refresh-history">刷新</button>
+      </div>
+      <table>
+        <thead>
+          <tr><th>完成时间</th><th>站点</th><th>总数</th><th>成功</th><th>跳过</th><th>已过滤</th><th>失败</th><th>状态</th></tr>
+        </thead>
+        <tbody id="history-list"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- 修改密码弹窗 -->
+<div class="modal-mask hidden" id="pwd-modal">
+  <div class="modal">
+    <div class="toolbar"><b>修改密码</b></div>
+    <form id="pwd-form">
+      <div class="field">
+        <label>原密码</label>
+        <input type="password" id="old-password" autocomplete="current-password">
+      </div>
+      <div class="field" style="margin-top:12px;">
+        <label>新密码（至少 6 位）</label>
+        <input type="password" id="new-password" autocomplete="new-password">
+      </div>
+      <div class="field" style="margin-top:12px;">
+        <label>确认新密码</label>
+        <input type="password" id="new-confirm" autocomplete="new-password">
+      </div>
+      <div class="row">
+        <button type="submit" id="pwd-btn">保存</button>
+        <button type="button" class="secondary" id="pwd-cancel">取消</button>
+      </div>
+      <div class="auth-err" id="pwd-err"></div>
+    </form>
   </div>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
+const TOKEN_KEY = "smd_token";
 let pollTimer = null;
 let currentTaskId = null;
+let token = sessionStorage.getItem(TOKEN_KEY) || "";
+
+function authHeaders() {
+  return token ? { "Authorization": "Bearer " + token } : {};
+}
+
+async function apiFetch(url, options = {}) {
+  options.headers = Object.assign({}, authHeaders(), options.headers || {});
+  const resp = await fetch(url, options);
+  if (resp.status === 401) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    token = "";
+    showLogin();
+    throw new Error("unauthorized");
+  }
+  return resp;
+}
+
+function fileUrl(rel) {
+  const u = "/files/" + rel;
+  return token ? u + "?token=" + encodeURIComponent(token) : u;
+}
 
 function fmtSize(n) {
   if (!n) return "-";
   if (n < 1024) return n + " B";
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
   return (n / 1024 / 1024).toFixed(2) + " MB";
+}
+
+function showSetup() {
+  $("setup-card").classList.remove("hidden");
+  $("login-card").classList.add("hidden");
+  $("main-ui").classList.add("hidden");
+  closePwdModal();
+}
+
+function showLogin() {
+  $("setup-card").classList.add("hidden");
+  $("login-card").classList.remove("hidden");
+  $("main-ui").classList.add("hidden");
+  closePwdModal();
+}
+
+function showMain() {
+  $("setup-card").classList.add("hidden");
+  $("login-card").classList.add("hidden");
+  $("main-ui").classList.remove("hidden");
+}
+
+async function init() {
+  const me = await (await fetch("/api/me")).json();
+  if (!me.initialized) { showSetup(); return; }
+  if (!token) { showLogin(); return; }
+  showMain();
+  loadHistory();
+}
+
+async function submitSetup(e) {
+  e.preventDefault();
+  const password = $("setup-password").value;
+  const confirm = $("setup-confirm").value;
+  $("setup-err").textContent = "";
+  try {
+    const resp = await fetch("/api/setup", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password, confirm })
+    });
+    const data = await resp.json();
+    if (!resp.ok) { $("setup-err").textContent = data.error || "设置失败"; return; }
+    token = data.token;
+    sessionStorage.setItem(TOKEN_KEY, token);
+    showMain();
+    loadHistory();
+  } catch (e) { $("setup-err").textContent = "网络错误：" + e; }
+}
+
+async function submitLogin(e) {
+  e.preventDefault();
+  const password = $("login-password").value;
+  $("login-err").textContent = "";
+  try {
+    const resp = await fetch("/api/auth", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password })
+    });
+    const data = await resp.json();
+    if (!resp.ok) { $("login-err").textContent = data.error || "密码错误"; return; }
+    token = data.token;
+    sessionStorage.setItem(TOKEN_KEY, token);
+    showMain();
+    loadHistory();
+  } catch (e) { $("login-err").textContent = "网络错误：" + e; }
+}
+
+function openPwdModal() {
+  $("pwd-err").textContent = "";
+  $("old-password").value = "";
+  $("new-password").value = "";
+  $("new-confirm").value = "";
+  $("pwd-modal").classList.remove("hidden");
+}
+
+function closePwdModal() {
+  $("pwd-modal").classList.add("hidden");
+}
+
+async function submitChangePwd(e) {
+  e.preventDefault();
+  const old_password = $("old-password").value;
+  const new_password = $("new-password").value;
+  const confirm = $("new-confirm").value;
+  $("pwd-err").textContent = "";
+  try {
+    const resp = await apiFetch("/api/change-password", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ old_password, new_password, confirm })
+    });
+    const data = await resp.json();
+    if (!resp.ok) { $("pwd-err").textContent = data.error || "修改失败"; return; }
+    alert("密码已修改，请重新登录");
+    closePwdModal();
+    sessionStorage.removeItem(TOKEN_KEY);
+    token = "";
+    showLogin();
+  } catch (e) { if (e.message !== "unauthorized") $("pwd-err").textContent = "网络错误：" + e; }
 }
 
 async function submitTask(e) {
@@ -141,7 +336,7 @@ async function submitTask(e) {
     types
   };
   $("start-btn").disabled = true;
-  const resp = await fetch("/api/tasks", {
+  const resp = await apiFetch("/api/tasks", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body)
   });
@@ -155,7 +350,7 @@ async function submitTask(e) {
 
 async function poll() {
   if (!currentTaskId) return;
-  const resp = await fetch(`/api/tasks/${currentTaskId}`);
+  const resp = await apiFetch(`/api/tasks/${currentTaskId}`);
   const t = await resp.json();
   render(t);
   if (["done", "error"].includes(t.status)) {
@@ -184,13 +379,13 @@ function render(t) {
     let preview = "-";
     let name = it.rel ? it.rel.split("/").pop() : "(失败)";
     if (it.rel) {
-      const fileUrl = "/files/" + it.rel;
+      const fUrl = fileUrl(it.rel);
       const isImg = /\.(jpe?g|png|gif|webp|bmp|svg|avif|ico)$/i.test(it.rel);
       const isVid = /\.(mp4|webm|mov|mkv|avi|m4v|ts|flv)$/i.test(it.rel);
-      if (isImg) preview = `<img class="thumb" src="${fileUrl}" loading="lazy">`;
-      else if (isVid) preview = `<video class="thumb" src="${fileUrl}" controls preload="none"></video>`;
-      else preview = `<a href="${fileUrl}" target="_blank">打开</a>`;
-      name = `<a href="${fileUrl}" target="_blank">${name}</a>`;
+      if (isImg) preview = `<img class="thumb" src="${fUrl}" loading="lazy">`;
+      else if (isVid) preview = `<video class="thumb" src="${fUrl}" controls preload="none"></video>`;
+      else preview = `<a href="${fUrl}" target="_blank">打开</a>`;
+      name = `<a href="${fUrl}" target="_blank">${name}</a>`;
     }
     const folder = it.title ? `<div class="muted">📁 ${it.title}</div>` : "";
     const size = (it.width && it.height) ? `${it.width}x${it.height}` : "-";
@@ -205,13 +400,21 @@ function render(t) {
 }
 
 $("task-form").addEventListener("submit", submitTask);
+$("setup-form").addEventListener("submit", submitSetup);
+$("login-form").addEventListener("submit", submitLogin);
+$("change-pwd-btn").addEventListener("click", openPwdModal);
+$("pwd-cancel").addEventListener("click", closePwdModal);
+$("pwd-form").addEventListener("submit", submitChangePwd);
 $("zip-btn").addEventListener("click", () => {
-  if (currentTaskId) window.location = `/api/tasks/${currentTaskId}/zip`;
+  if (currentTaskId) {
+    const sep = token ? "?token=" + encodeURIComponent(token) : "";
+    window.location = `/api/tasks/${currentTaskId}/zip${sep}`;
+  }
 });
 
 async function loadHistory() {
   try {
-    const resp = await fetch("/api/history");
+    const resp = await apiFetch("/api/history");
     const records = await resp.json();
     const tbody = $("history-list");
     tbody.innerHTML = "";
@@ -234,7 +437,7 @@ async function loadHistory() {
 }
 
 $("refresh-history").addEventListener("click", loadHistory);
-loadHistory();
+init();
 </script>
 </body>
 </html>
