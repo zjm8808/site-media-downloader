@@ -121,11 +121,17 @@ def _run_task(task_id: str) -> None:
     task = tasks[task_id]
     try:
         task["status"] = "scraping"
+
+        def on_progress(n: int) -> None:
+            with tasks_lock:
+                task["media_total"] = n
+
         result = browser_crawler.crawl_browser(
             task["url"],
             task["max_depth"],
             task["max_pages"],
             on_log=lambda m: task["logs"].append(m),
+            on_progress=on_progress,
         )
         task["pages"] = result.pages
         task["errors"] = result.errors
