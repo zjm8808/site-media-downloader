@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import io
 import json
 import os
+import secrets
 import threading
 import uuid
 import zipfile
@@ -15,6 +17,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.requests import Request
 
 from . import browser_crawler, config, downloader, scraper
 
@@ -24,6 +27,70 @@ os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
 
 tasks: dict[str, dict] = {}
 tasks_lock = threading.Lock()
+
+# 账号体系持久化文件（密码哈希 + 已登录会话，存放在持久化下载卷下）
+AUTH_FILE = os.path.join(config.DOWNLOAD_DIR, ".auth.json")
+
+
+def _load_auth() -> dict:
+    try:
+        if os.path.isfile(AUTH_FILE):
+            with open(AUTH_FILE, encoding="utf-8") as fh:
+                data = json.load(fh)
+                return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _save_auth(auth: dict) -> None:
+    tmp = AUTH_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(auth, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, AUTH_FILE)
+
+
+def _initialized() -> bool:
+    auth = _load_auth()
+    return bool(auth.get("hash") and auth.get("salt"))
+
+
+def _hash_password(password: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt), 200_000
+    ).hex()
+
+
+def _verify_password(password: str) -> bool:
+    auth = _load_auth()
+    salt, stored = auth.get("salt"), auth.get("hash")
+    if not salt or not stored:
+        return False
+    return secrets.compare_digest(_hash_password(password, salt), stored)
+
+
+def _extract_token(request: Request) -> str:
+    auth = request.headers.get("authorization", "")
+    if auth.startswith("Bearer "):
+        return auth[7:].strip()
+    return request.query_params.get("token", "").strip()
+
+
+def _token_valid(token: str) -> bool:
+    return bool(token) and token in _load_auth().get("sessions", [])
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    path = request.url.path
+    public_exact = ("/api/setup", "/api/auth", "/api/me", "/")
+    public_prefixes = ("/static/",)
+    is_public = path in public_exact or any(path.startswith(p) for p in public_prefixes)
+    if _initialized():
+        if (path.startswith("/api/") or path.startswith("/files/")) and not is_public:
+            if not _token_valid(_extract_token(request)):
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return await call_next(request)
 
 # 历史站点记录持久化文件（放在持久化下载卷下，容器重启不丢失）
 HISTORY_FILE = os.path.join(config.DOWNLOAD_DIR, ".history.json")
@@ -122,31 +189,19 @@ def _run_task(task_id: str) -> None:
     try:
         task["status"] = "scraping"
 
-        def on_progress(n: int) -> None:
-            with tasks_lock:
-                task["media_total"] = n
-
-        result = browser_crawler.crawl_browser(
-            task["url"],
-            task["max_depth"],
-            task["max_pages"],
-            on_log=lambda m: task["logs"].append(m),
-            on_progress=on_progress,
-        )
-        task["pages"] = result.pages
-        task["errors"] = result.errors
-
-        media = {u: info for u, info in result.media.items()
-                 if info["type"] in task["types"]}
-        task["media_total"] = len(media)
-        task["status"] = "downloading"
-
         dest_dir = config.DOWNLOAD_DIR
         os.makedirs(dest_dir, exist_ok=True)
         task["dest_dir"] = dest_dir
         domain = urlparse(task["url"]).netloc
 
         session = requests.Session()
+        pool = ThreadPoolExecutor(max_workers=task["concurrency"])
+        futures: list = []
+        counter = {"i": 0}
+
+        def on_progress(n: int) -> None:
+            with tasks_lock:
+                task["media_total"] = n
 
         def on_item(url: str, path, size: int, status: str, error,
                     width, height, title) -> None:
@@ -168,19 +223,39 @@ def _run_task(task_id: str) -> None:
                 else:
                     task["failed"] += 1
 
-        with ThreadPoolExecutor(max_workers=task["concurrency"]) as pool:
-            futures = []
-            for i, (media_url, info) in enumerate(media.items(), start=1):
+        def on_media(page_media: dict[str, str], title: str) -> None:
+            # 每解析完一页，把该页新媒体直接提交下载线程池，边抓边下
+            for media_url, mtype in page_media.items():
+                if mtype not in task["types"]:
+                    continue
+                with tasks_lock:
+                    counter["i"] += 1
+                    idx = counter["i"]
                 futures.append(pool.submit(
                     downloader.download_one,
-                    media_url, dest_dir, i, session, on_item,
-                    domain=domain, title=info["title"], mtype=info["type"],
+                    media_url, dest_dir, idx, session, on_item,
+                    domain=domain, title=title, mtype=mtype,
                     min_width=task["min_width"], min_height=task["min_height"],
                     min_image_bytes=task["min_image_bytes"],
                     min_video_bytes=task["min_video_bytes"],
                 ))
-            for fut in as_completed(futures):
-                fut.result()
+
+        result = browser_crawler.crawl_browser(
+            task["url"],
+            task["max_depth"],
+            task["max_pages"],
+            on_log=lambda m: task["logs"].append(m),
+            on_progress=on_progress,
+            on_media=on_media,
+        )
+        task["pages"] = result.pages
+        task["errors"] = result.errors
+
+        # 爬虫结束，等待已提交的下载全部完成
+        task["status"] = "downloading"
+        for fut in as_completed(futures):
+            fut.result()
+        pool.shutdown(wait=True)
 
         task["status"] = "done"
     except Exception as exc:  # noqa: BLE001
@@ -191,6 +266,71 @@ def _run_task(task_id: str) -> None:
             _record_history(task)
         except Exception as exc:  # noqa: BLE001
             task["logs"].append(f"history save failed: {type(exc).__name__}")
+
+
+class SetupIn(BaseModel):
+    password: str
+    confirm: str
+
+
+class LoginIn(BaseModel):
+    password: str
+
+
+class ChangePasswordIn(BaseModel):
+    old_password: str
+    new_password: str
+    confirm: str
+
+
+@app.get("/api/me")
+def me():
+    return {"initialized": _initialized(), "auth_required": _initialized()}
+
+
+@app.post("/api/setup")
+def setup(body: SetupIn):
+    if _initialized():
+        return JSONResponse({"error": "已设置过密码，请登录后在页面内修改"}, status_code=400)
+    if len(body.password) < 6:
+        return JSONResponse({"error": "密码至少 6 位"}, status_code=400)
+    if body.password != body.confirm:
+        return JSONResponse({"error": "两次输入的密码不一致"}, status_code=400)
+    salt = secrets.token_hex(16)
+    token = secrets.token_hex(24)
+    _save_auth({"salt": salt, "hash": _hash_password(body.password, salt), "sessions": [token]})
+    return {"ok": True, "token": token}
+
+
+@app.post("/api/auth")
+def login(body: LoginIn):
+    if not _initialized():
+        return JSONResponse({"error": "尚未设置密码，请先初始化"}, status_code=400)
+    if not _verify_password(body.password):
+        return JSONResponse({"error": "密码错误"}, status_code=401)
+    token = secrets.token_hex(24)
+    auth = _load_auth()
+    auth.setdefault("sessions", []).append(token)
+    _save_auth(auth)
+    return {"ok": True, "token": token}
+
+
+@app.post("/api/change-password")
+def change_password(body: ChangePasswordIn, request: Request):
+    if not _initialized():
+        return JSONResponse({"error": "尚未设置密码"}, status_code=400)
+    if not _token_valid(_extract_token(request)):
+        return JSONResponse({"error": "未登录或登录已过期"}, status_code=401)
+    if not _verify_password(body.old_password):
+        return JSONResponse({"error": "原密码错误"}, status_code=400)
+    if len(body.new_password) < 6:
+        return JSONResponse({"error": "新密码至少 6 位"}, status_code=400)
+    if body.new_password != body.confirm:
+        return JSONResponse({"error": "两次输入的新密码不一致"}, status_code=400)
+    salt = secrets.token_hex(16)
+    # 改密后清空所有会话，强制重新登录
+    _save_auth({"salt": salt, "hash": _hash_password(body.new_password, salt), "sessions": []})
+    return {"ok": True}
 
 
 @app.post("/api/tasks")
