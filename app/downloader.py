@@ -53,7 +53,7 @@ def download_one(url: str, dest_dir: str, index: int,
     on_item(url, path, size, status, error, width, height, title)
     """
     folder = safe_folder(title, url)
-    host_dir = os.path.join(dest_dir, domain, folder, _safe_host(url))
+    host_dir = os.path.join(dest_dir, domain, folder)
     os.makedirs(host_dir, exist_ok=True)
     headers = {"User-Agent": config.USER_AGENT, "Referer": url}
 

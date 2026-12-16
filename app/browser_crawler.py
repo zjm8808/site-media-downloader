@@ -7,11 +7,12 @@ from . import config, scraper
 
 
 def crawl_browser(start_url: str, max_depth: int, max_pages: int,
-                  on_log=None, on_progress=None) -> scraper.ScrapeResult:
+                  on_log=None, on_progress=None, on_media=None) -> scraper.ScrapeResult:
     """用无头浏览器逐页渲染后抓取媒体链接与同域页面链接。
 
     相比 requests，能拿到 JS 渲染后 DOM 里出现的资源。
     on_progress(discovered: int) 每页解析后回调当前已发现媒体总数。
+    on_media(new_media: dict[str, str], title: str) 每页新媒体即时回调，用于边抓边下。
     """
     result = scraper.ScrapeResult()
     visited: set[str] = set()
@@ -47,9 +48,13 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
                     result.pages.append(url)
                     title = scraper.page_title(soup)
                     found = scraper.extract_media(soup, url)
+                    new_media: dict[str, str] = {}
                     for media_url, mtype in found.items():
                         if media_url not in result.media:
                             result.media[media_url] = {"type": mtype, "title": title}
+                            new_media[media_url] = mtype
+                    if on_media and new_media:
+                        on_media(new_media, title)
 
                     if depth < max_depth:
                         for link in scraper.extract_links(soup, url):
