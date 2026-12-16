@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import datetime
 import io
+import json
 import os
 import threading
 import uuid
@@ -22,6 +24,58 @@ os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
 
 tasks: dict[str, dict] = {}
 tasks_lock = threading.Lock()
+
+# 历史站点记录持久化文件（放在持久化下载卷下，容器重启不丢失）
+HISTORY_FILE = os.path.join(config.DOWNLOAD_DIR, ".history.json")
+
+
+def _load_history() -> list[dict]:
+    try:
+        if os.path.isfile(HISTORY_FILE):
+            with open(HISTORY_FILE, encoding="utf-8") as fh:
+                data = json.load(fh)
+                return data if isinstance(data, list) else []
+    except Exception:  # noqa: BLE001
+        pass
+    return []
+
+
+def _save_history(records: list[dict]) -> None:
+    tmp = HISTORY_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(records, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, HISTORY_FILE)
+
+
+def _record_history(task: dict) -> None:
+    """任务结束后，把站点级统计与文件摘要写入持久化历史记录。"""
+    items = [
+        {"url": it["url"], "rel": it["rel"], "title": it.get("title"),
+         "size": it.get("size"), "status": it.get("status"),
+         "width": it.get("width"), "height": it.get("height")}
+        for it in task["items"]
+    ]
+    record = {
+        "id": task["id"],
+        "url": task["url"],
+        "domain": urlparse(task["url"]).netloc,
+        "created_at": task.get("created_at"),
+        "finished_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "status": task["status"],
+        "max_depth": task["max_depth"],
+        "max_pages": task["max_pages"],
+        "media_total": task["media_total"],
+        "ok": task["ok"],
+        "skipped": task["skipped"],
+        "filtered": task["filtered"],
+        "failed": task["failed"],
+        "items": items,
+    }
+    with tasks_lock:
+        history = _load_history()
+        history = [r for r in history if r.get("id") != task["id"]]
+        history.append(record)
+        _save_history(history)
 
 
 class TaskCreate(BaseModel):
@@ -59,6 +113,7 @@ def _new_task(url: str, body: TaskCreate) -> dict:
         "filtered": 0,
         "failed": 0,
         "dest_dir": None,
+        "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
     }
 
 
@@ -125,6 +180,11 @@ def _run_task(task_id: str) -> None:
     except Exception as exc:  # noqa: BLE001
         task["status"] = "error"
         task["logs"].append(f"{type(exc).__name__}: {exc}")
+    finally:
+        try:
+            _record_history(task)
+        except Exception as exc:  # noqa: BLE001
+            task["logs"].append(f"history save failed: {type(exc).__name__}")
 
 
 @app.post("/api/tasks")
@@ -147,6 +207,20 @@ def _summary(task: dict) -> dict:
 @app.get("/api/tasks")
 def list_tasks():
     return [_summary(t) for t in reversed(list(tasks.values()))]
+
+
+@app.get("/api/history")
+def list_history():
+    """返回持久化的历史下载站点记录（最新在前）。"""
+    return list(reversed(_load_history()))
+
+
+@app.get("/api/history/{record_id}")
+def get_history(record_id: str):
+    for record in _load_history():
+        if record.get("id") == record_id:
+            return record
+    return JSONResponse({"error": "记录不存在"}, status_code=404)
 
 
 @app.get("/api/tasks/{task_id}")
