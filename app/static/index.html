@@ -59,7 +59,7 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.5.0</span></h1>
+  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.6.3</span></h1>
   <p class="tip">输入站点首页，无头浏览器自动递归抓取同域页面中的图片 / 视频；保存目录为
     <code>站点域名/页面标题/</code>。可设置图片最小宽高、最小大小和视频最小大小进行过滤。
     请仅下载你有权获取的资源，并遵守站点版权与 robots 规则。</p>
@@ -67,6 +67,7 @@
   <!-- 首次设置密码卡片 -->
   <div class="card auth-box hidden" id="setup-card">
     <div class="toolbar"><b>首次使用：设置访问密码</b></div>
+    <p class="tip" style="margin:6px 0 0">密码仅可设置一次，设置后所有客户端都需凭此密码登录。</p>
     <form id="setup-form">
       <div class="field">
         <label>设置密码（至少 6 位）</label>
@@ -120,6 +121,11 @@
           <label><input type="checkbox" name="types" value="video" checked> 视频</label>
         </div>
         <div class="row" style="margin-top:12px;">
+          <label>下载方式（二次下载同一站点时选择）：</label>
+          <label><input type="radio" name="download_mode" value="incremental" checked> 仅下载更新（按记录跳过已下载）</label>
+          <label><input type="radio" name="download_mode" value="overwrite"> 全部重下（覆盖已有）</label>
+        </div>
+        <div class="row" style="margin-top:12px;">
           <button type="submit" id="start-btn">开始抓取并下载</button>
           <button type="button" class="secondary" id="zip-btn" disabled>打包下载 ZIP</button>
         </div>
@@ -154,7 +160,7 @@
       </div>
       <table>
         <thead>
-          <tr><th>完成时间</th><th>站点</th><th>总数</th><th>成功</th><th>跳过</th><th>已过滤</th><th>失败</th><th>状态</th></tr>
+          <tr><th>完成时间</th><th>站点</th><th>总数</th><th>成功</th><th>跳过</th><th>已过滤</th><th>失败</th><th>状态</th><th>操作</th></tr>
         </thead>
         <tbody id="history-list"></tbody>
       </table>
@@ -324,6 +330,7 @@ async function submitChangePwd(e) {
 async function submitTask(e) {
   e.preventDefault();
   const types = [...document.querySelectorAll('input[name=types]:checked')].map(i => i.value);
+  const mode = document.querySelector('input[name=download_mode]:checked')?.value || "incremental";
   const body = {
     url: $("url").value.trim(),
     max_depth: +$("max_depth").value,
@@ -333,7 +340,8 @@ async function submitTask(e) {
     min_height: +$("min_height").value,
     min_image_kb: +$("min_image_kb").value,
     min_video_mb: +$("min_video_mb").value,
-    types
+    types,
+    mode
   };
   $("start-btn").disabled = true;
   const resp = await apiFetch("/api/tasks", {
@@ -364,7 +372,8 @@ async function poll() {
 function render(t) {
   $("status").textContent = t.status;
   $("status").className = "status s-" + t.status;
-  $("task-url").textContent = t.url;
+  const modeLabel = t.mode === "overwrite" ? "全部重下" : "仅增量更新";
+  $("task-url").textContent = `${t.url}　[${modeLabel}]`;
   $("stat-total").textContent = t.media_total;
   $("stat-ok").textContent = t.ok;
   $("stat-skip").textContent = t.skipped;
@@ -419,7 +428,7 @@ async function loadHistory() {
     const tbody = $("history-list");
     tbody.innerHTML = "";
     if (!records.length) {
-      tbody.innerHTML = '<tr><td colspan="8" class="muted">暂无历史记录</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" class="muted">暂无历史记录</td></tr>';
       return;
     }
     records.forEach(r => {
@@ -430,10 +439,31 @@ async function loadHistory() {
         <td><a href="${r.url}" target="_blank">${r.domain}</a><div class="muted">${r.url}</div></td>
         <td>${r.media_total}</td><td style="color:var(--ok)">${r.ok}</td>
         <td class="muted">${r.skipped}</td><td style="color:#b45309">${r.filtered}</td>
-        <td class="err-text">${r.failed}</td><td>${statusText}</td>`;
+        <td class="err-text">${r.failed}</td><td>${statusText}</td><td></td>`;
+      const delCell = tr.lastElementChild;
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "secondary";
+      delBtn.textContent = "删除";
+      delBtn.style.padding = "5px 10px";
+      delBtn.addEventListener("click", () => deleteHistory(r.id, r.domain));
+      delCell.appendChild(delBtn);
       tbody.appendChild(tr);
     });
   } catch (e) { console.error("history", e); }
+}
+
+async function deleteHistory(recordId, domain) {
+  if (!confirm(`确定删除这条历史记录吗？\n（已下载的文件和清单会保留在磁盘上，同站点其他记录不受影响）`)) return;
+  try {
+    const resp = await apiFetch(`/api/history/${recordId}`, { method: "DELETE" });
+    if (!resp.ok) {
+      const d = await resp.json().catch(() => ({}));
+      alert(d.error || "删除失败");
+      return;
+    }
+    loadHistory();
+  } catch (e) { if (e.message !== "unauthorized") alert("删除失败：" + e); }
 }
 
 $("refresh-history").addEventListener("click", loadHistory);
