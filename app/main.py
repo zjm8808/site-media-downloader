@@ -86,10 +86,14 @@ async def auth_middleware(request: Request, call_next):
     public_exact = ("/api/setup", "/api/auth", "/api/me", "/")
     public_prefixes = ("/static/",)
     is_public = path in public_exact or any(path.startswith(p) for p in public_prefixes)
-    if _initialized():
-        if (path.startswith("/api/") or path.startswith("/files/")) and not is_public:
-            if not _token_valid(_extract_token(request)):
-                return JSONResponse({"error": "unauthorized"}, status_code=401)
+
+    protected = path.startswith("/api/") or path.startswith("/files/")
+    if protected and not is_public:
+        # 未初始化时除最小公开面外一律拦截，禁止匿名使用；已初始化后须凭有效会话访问
+        if not _initialized():
+            return JSONResponse({"error": "尚未初始化，请先设置访问密码"}, status_code=401)
+        if not _token_valid(_extract_token(request)):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
     return await call_next(request)
 
 # 历史站点记录持久化文件（放在持久化下载卷下，容器重启不丢失）
@@ -310,7 +314,10 @@ def login(body: LoginIn):
         return JSONResponse({"error": "密码错误"}, status_code=401)
     token = secrets.token_hex(24)
     auth = _load_auth()
-    auth.setdefault("sessions", []).append(token)
+    sessions = auth.setdefault("sessions", [])
+    sessions.append(token)
+    # 仅保留最近 5 个有效会话，避免长期累积
+    del sessions[:-5]
     _save_auth(auth)
     return {"ok": True, "token": token}
 
