@@ -1,6 +1,6 @@
 # Site Media Downloader（站点媒体批量下载器）
 
-当前版本：**v1.3.1**
+当前版本：**v1.5.0**
 
 一个可在群晖 Docker 中运行的轻量 Web 服务：输入站点首页，无头浏览器自动递归抓取**同域**页面中的图片、视频直链，并并发批量下载到群晖挂载目录，网页内可预览、可打包 ZIP 下载。
 
@@ -15,11 +15,10 @@
 - 输入首页 URL，无头浏览器渲染后 BFS 同域递归抓取（深度、页面数可限）
 - 识别 `<img>`、`srcset`、`<video>/<source>`、`og:image/og:video`、媒体直链 `<a>`、懒加载属性、CSS 背景图、脚本内媒体链接
 - 图片最小宽/高、图片最小大小、视频最小大小阈值过滤，不满足自动剔除并标注「已过滤」
-- 下载目录：`站点域名/页面标题/媒体来源主机/文件`；标题为空时用域名兜底
+- 下载目录：`站点域名/页面标题/文件`；标题为空时用域名兜底
 - 图片 / 视频类型可勾选过滤
 - 线程池并发下载，已存在文件自动跳过，失败记录原因
 - 网页实时查看进度、日志、文件预览，一键打包 ZIP
-- 历史下载站点记录持久化，页面可回看历史站点与成功/失败统计
 
 ## 目录结构
 
@@ -29,7 +28,7 @@ site-media-downloader/
 │   ├── main.py            # FastAPI 路由与任务管理
 │   ├── scraper.py         # 页面解析、媒体/链接提取
 │   ├── browser_crawler.py # Playwright 无头浏览器 BFS 抓取
-│   ├── downloader.py      # 并发下载、尺寸/大小过滤与命名
+│   ├── downloader.py       # 并发下载、尺寸/大小过滤与命名
 │   ├── config.py          # 版本号、环境变量与扩展名配置
 │   └── static/index.html
 ├── Dockerfile
@@ -43,7 +42,7 @@ site-media-downloader/
 ### 方式一：SSH + compose
 
 1. 把本仓库文件上传到群晖，例如 `/volume1/docker/site-media-downloader`。
-2. 编辑 `docker-compose.yml`，把左侧挂载目录改成你希望保存媒体的目录，例如：
+2. 编辑 `docker-compose.yml`，把 `./downloads` 左侧改成你希望保存媒体的目录，例如：
 
    ```yaml
    volumes:
@@ -78,6 +77,10 @@ site-media-downloader/
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| `GET` | `/api/me` | 返回 `initialized`（是否已设置密码）与 `auth_required` |
+| `POST` | `/api/setup` | 首次初始化：`password`、`confirm`，成功返回会话 `token` |
+| `POST` | `/api/auth` | 登录：`password`，成功返回会话 `token` |
+| `POST` | `/api/change-password` | 登录态修改密码：`old_password`、`new_password`、`confirm`；改密后清空所有会话需重新登录 |
 | `POST` | `/api/tasks` | 创建下载任务，JSON：`url`、`max_depth`、`max_pages`、`concurrency`、`types`、`min_width`、`min_height`、`min_image_kb`、`min_video_mb` |
 | `GET` | `/api/tasks` | 任务列表（摘要） |
 | `GET` | `/api/tasks/{id}` | 任务详情（进度、日志、文件列表） |
@@ -106,6 +109,8 @@ DOWNLOAD_DIR=./downloads uvicorn app.main:app --reload --port 8090
 
 | 版本 | 说明 |
 | --- | --- |
+| v1.5.0 | 鉴权改为自带账号体系：首次进入引导设置初始密码（PBKDF2 哈希存 `.auth.json`），之后凭密码登录；主界面可修改密码，改密后清空会话强制重新登录；API 与文件访问携带 Bearer Token 校验 |
+| v1.4.0 | 增加可选访问口令（AUTH_TOKEN）鉴权：启用后页面需输口令，API 与文件访问携带 Bearer Token；下载文件统一收纳到专属根目录 `media-downloads`，不再堆在 video 根目录；改为边抓取边下载，每页媒体即时进入下载线程池，不再等整站爬完再统一下载，避免媒体列表堆积卡死；目录层级精简为 `域名/标题/文件`，去掉重复的网站 host 层 |
 | v1.3.1 | 修复抓取阶段媒体总数一直显示 0 的问题：爬虫每抓完一页即把已发现媒体数实时回写任务，页面统计随抓取实时增长（成功/失败等下载统计仍在下载阶段更新） |
 | v1.3.0 | 新增历史下载站点记录：任务结束后把站点统计与文件摘要持久化到下载卷下的 `.history.json`，容器重启不丢失，页面可回看历史站点与成功/失败统计 |
 | v1.2.1 | 修复浏览器等待 networkidle 导致持续异步请求站点超时、抓不到资源的问题：改为 DOM 加载完成即解析并短暂等待渲染，导航超时也容错取当前内容 |
