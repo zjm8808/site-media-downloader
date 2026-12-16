@@ -1,8 +1,10 @@
 # Site Media Downloader（站点媒体批量下载器）
 
-一个可在群晖 Docker 中运行的轻量 Web 服务：输入站点首页，自动递归抓取**同域**页面中的图片、视频直链，并并发批量下载到群晖挂载目录，网页内可预览、可打包 ZIP 下载。
+当前版本：**v1.2.0**
 
-- 后端：Python 3.11 + FastAPI
+一个可在群晖 Docker 中运行的轻量 Web 服务：输入站点首页，无头浏览器自动递归抓取**同域**页面中的图片、视频直链，并并发批量下载到群晖挂载目录，网页内可预览、可打包 ZIP 下载。
+
+- 后端：Python 3.11 + FastAPI + Playwright（无头 Chromium）
 - 前端：单页面 HTML（无构建步骤）
 - 打包：Docker / docker-compose，群晖 Container Manager 可直接导入
 
@@ -10,8 +12,10 @@
 
 ## 功能
 
-- 输入首页 URL，BFS 同域递归抓取（深度、页面数可限）
-- 识别 `<img>`、`srcset`、`<video>/<source>`、`og:image/og:video`、媒体直链 `<a>`
+- 输入首页 URL，无头浏览器渲染后 BFS 同域递归抓取（深度、页面数可限）
+- 识别 `<img>`、`srcset`、`<video>/<source>`、`og:image/og:video`、媒体直链 `<a>`、懒加载属性、CSS 背景图、脚本内媒体链接
+- 图片最小宽/高、图片最小大小、视频最小大小阈值过滤，不满足自动剔除并标注「已过滤」
+- 下载目录：`站点域名/页面标题/媒体来源主机/文件`；标题为空时用域名兜底
 - 图片 / 视频类型可勾选过滤
 - 线程池并发下载，已存在文件自动跳过，失败记录原因
 - 网页实时查看进度、日志、文件预览，一键打包 ZIP
@@ -21,10 +25,11 @@
 ```
 site-media-downloader/
 ├── app/
-│   ├── main.py          # FastAPI 路由与任务管理
-│   ├── scraper.py       # 页面递归抓取与媒体链接提取
-│   ├── downloader.py   # 并发下载与文件命名
-│   ├── config.py        # 环境变量与扩展名配置
+│   ├── main.py            # FastAPI 路由与任务管理
+│   ├── scraper.py         # 页面解析、媒体/链接提取
+│   ├── browser_crawler.py # Playwright 无头浏览器 BFS 抓取
+│   ├── downloader.py       # 并发下载、尺寸/大小过滤与命名
+│   ├── config.py          # 版本号、环境变量与扩展名配置
 │   └── static/index.html
 ├── Dockerfile
 ├── docker-compose.yml
@@ -65,14 +70,14 @@ site-media-downloader/
 | --- | --- | --- |
 | `MAX_DEPTH` | `3` | 递归抓取深度，`1` 表示只抓首页 |
 | `MAX_PAGES` | `200` | 最多抓取页面数，避免整站过大 |
-| `CONCURRENCY` | `8` | 下载并发线程数 |
+| `CONCURRENCY` | `4` | 下载并发线程数 |
 | `REQUEST_TIMEOUT` | `15` | 单个请求超时（秒） |
 
 ## 接口说明
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/api/tasks` | 创建下载任务，JSON：`url`、`max_depth`、`max_pages`、`concurrency`、`types` |
+| `POST` | `/api/tasks` | 创建下载任务，JSON：`url`、`max_depth`、`max_pages`、`concurrency`、`types`、`min_width`、`min_height`、`min_image_kb`、`min_video_mb` |
 | `GET` | `/api/tasks` | 任务列表（摘要） |
 | `GET` | `/api/tasks/{id}` | 任务详情（进度、日志、文件列表） |
 | `GET` | `/api/tasks/{id}/zip` | 将任务下载结果打包 ZIP |
@@ -90,6 +95,14 @@ DOWNLOAD_DIR=./downloads uvicorn app.main:app --reload --port 8090
 
 ## 已知限制
 
-- 仅抓取 HTML 页面中静态出现的媒体链接；纯前端 JS 动态渲染（SPA）内容可能抓不到。
+- 无头浏览器可渲染多数 JS 页面，但对需要登录、滑块验证、强反爬的站点仍可能抓不全。
 - 不解析 B站/抖音等需要登录或签名的视频站点；如需这类能力需另行集成 `yt-dlp`。
 - 站点有反爬、防盗链（Referer / Cookie）时，部分资源可能下载失败，错误原因会在任务列表中标注。
+
+## 变更记录
+
+| 版本 | 说明 |
+| --- | --- |
+| v1.2.0 | 接入 Playwright 无头浏览器渲染抓取；下载目录改为 `站点域名/页面标题/`；新增图片最小宽高、图片/视频最小大小阈值过滤；补充懒加载、CSS 背景图、脚本内媒体链接提取；补充 ID 属性拼接详情链接的启发式规则 |
+| v1.1.0 | 任务线程化、BFS 递归抓取、线程池并发下载、ZIP 打包、单页前端 |
+| v1.0.0 | 初版 FastAPI 后端与基础下载能力 |
