@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>站点媒体批量下载器</title>
+  <style>
+    :root {
+      --bg: #f5f6f8; --card: #fff; --border: #e5e7eb; --text: #1f2937;
+      --muted: #6b7280; --primary: #2563eb; --ok: #16a34a; --err: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+           background: var(--bg); color: var(--text); }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 24px 16px 60px; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    .tip { color: var(--muted); font-size: 13px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+            padding: 18px; margin-top: 18px; }
+    form .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+    label { font-size: 13px; color: var(--muted); }
+    input[type=text], input[type=number] {
+      border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font-size: 14px;
+    }
+    input[type=text] { flex: 1 1 320px; }
+    input[type=number] { width: 110px; }
+    button { background: var(--primary); color: #fff; border: 0; border-radius: 8px;
+             padding: 10px 18px; font-size: 14px; cursor: pointer; }
+    button.secondary { background: #fff; color: var(--primary); border: 1px solid var(--primary); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .stats { display: flex; gap: 18px; flex-wrap: wrap; margin: 12px 0; font-size: 14px; }
+    .stats b { font-size: 18px; }
+    .status { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; }
+    .s-pending { background: #eef2ff; color: #4338ca; }
+    .s-scraping, .s-downloading { background: #fef3c7; color: #b45309; }
+    .s-done { background: #dcfce7; color: var(--ok); }
+    .s-error { background: #fee2e2; color: var(--err); }
+    pre.log { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px;
+              font-size: 12px; max-height: 140px; overflow: auto; white-space: pre-wrap; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border-bottom: 1px solid var(--border); padding: 8px; text-align: left; vertical-align: middle; }
+    img.thumb { width: 72px; height: 54px; object-fit: cover; border-radius: 6px; }
+    video.thumb { width: 96px; height: 54px; border-radius: 6px; background: #000; }
+    a { color: var(--primary); text-decoration: none; }
+    .muted { color: var(--muted); }
+    .err-text { color: var(--err); }
+    .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>站点媒体批量下载器</h1>
+  <p class="tip">输入站点首页，自动递归抓取同域页面中的图片 / 视频并批量下载到群晖挂载目录。
+    请仅下载你有权获取的资源，并遵守目标站点的 robots 规则与版权要求。</p>
+
+  <div class="card">
+    <form id="task-form">
+      <div class="row">
+        <input type="text" id="url" placeholder="https://example.com" required>
+        <label>深度 <input type="number" id="max_depth" value="3" min="1" max="10"></label>
+        <label>最多页面 <input type="number" id="max_pages" value="200" min="1" max="2000"></label>
+        <label>并发 <input type="number" id="concurrency" value="8" min="1" max="32"></label>
+      </div>
+      <div class="row" style="margin-top:12px;">
+        <label><input type="checkbox" name="types" value="image" checked> 图片</label>
+        <label><input type="checkbox" name="types" value="video" checked> 视频</label>
+        <button type="submit" id="start-btn">开始抓取并下载</button>
+        <button type="button" class="secondary" id="zip-btn" disabled>打包下载 ZIP</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="card hidden" id="task-card">
+    <div class="toolbar">
+      <span class="status" id="status"></span>
+      <span class="muted" id="task-url"></span>
+    </div>
+    <div class="stats">
+      <span>媒体总数 <b id="stat-total">0</b></span>
+      <span style="color:var(--ok)">成功 <b id="stat-ok">0</b></span>
+      <span class="muted">跳过 <b id="stat-skip">0</b></span>
+      <span class="err-text">失败 <b id="stat-fail">0</b></span>
+    </div>
+    <pre class="log" id="logs"></pre>
+    <table>
+      <thead>
+        <tr><th>预览</th><th>文件</th><th>大小</th><th>状态</th><th>来源</th></tr>
+      </thead>
+      <tbody id="file-list"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let pollTimer = null;
+let currentTaskId = null;
+
+function fmtSize(n) {
+  if (!n) return "-";
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+  return (n / 1024 / 1024).toFixed(2) + " MB";
+}
+
+async function submitTask(e) {
+  e.preventDefault();
+  const types = [...document.querySelectorAll('input[name=types]:checked')].map(i => i.value);
+  const body = {
+    url: $("url").value.trim(),
+    max_depth: +$("max_depth").value,
+    max_pages: +$("max_pages").value,
+    concurrency: +$("concurrency").value,
+    types
+  };
+  $("start-btn").disabled = true;
+  const resp = await fetch("/api/tasks", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const data = await resp.json();
+  if (!resp.ok) { alert(data.error || "创建任务失败"); $("start-btn").disabled = false; return; }
+  currentTaskId = data.id;
+  $("task-card").classList.remove("hidden");
+  poll();
+  pollTimer = setInterval(poll, 1500);
+}
+
+async function poll() {
+  if (!currentTaskId) return;
+  const resp = await fetch(`/api/tasks/${currentTaskId}`);
+  const t = await resp.json();
+  render(t);
+  if (["done", "error"].includes(t.status)) {
+    clearInterval(pollTimer);
+    $("start-btn").disabled = false;
+    $("zip-btn").disabled = t.ok === 0;
+  }
+}
+
+function render(t) {
+  $("status").textContent = t.status;
+  $("status").className = "status s-" + t.status;
+  $("task-url").textContent = t.url;
+  $("stat-total").textContent = t.media_total;
+  $("stat-ok").textContent = t.ok;
+  $("stat-skip").textContent = t.skipped;
+  $("stat-fail").textContent = t.failed;
+  $("logs").textContent = [...t.logs, ...t.errors].join("\n");
+
+  const tbody = $("file-list");
+  tbody.innerHTML = "";
+  t.items.forEach(it => {
+    const tr = document.createElement("tr");
+    let preview = "-";
+    let name = it.rel ? it.rel.split("/").pop() : "(失败)";
+    if (it.rel) {
+      const fileUrl = "/files/" + it.rel;
+      const isImg = /\.(jpe?g|png|gif|webp|bmp|svg|avif|ico)$/i.test(it.rel);
+      const isVid = /\.(mp4|webm|mov|mkv|avi|m4v|ts|flv)$/i.test(it.rel);
+      if (isImg) preview = `<img class="thumb" src="${fileUrl}" loading="lazy">`;
+      else if (isVid) preview = `<video class="thumb" src="${fileUrl}" controls preload="none"></video>`;
+      else preview = `<a href="${fileUrl}" target="_blank">打开</a>`;
+      name = `<a href="${fileUrl}" target="_blank">${name}</a>`;
+    }
+    const statusText = { ok: "成功", skip: "跳过", error: "失败" }[it.status] || it.status;
+    const err = it.error ? `<div class="err-text">${it.error}</div>` : "";
+    tr.innerHTML = `<td>${preview}</td><td>${name}</td><td>${fmtSize(it.size)}</td>
+      <td class="${it.status === 'error' ? 'err-text' : ''}">${statusText}${err}</td>
+      <td class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${it.url}</td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+$("task-form").addEventListener("submit", submitTask);
+$("zip-btn").addEventListener("click", () => {
+  if (currentTaskId) window.location = `/api/tasks/${currentTaskId}/zip`;
+});
+</script>
+</body>
+</html>
