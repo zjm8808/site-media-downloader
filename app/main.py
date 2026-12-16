@@ -383,6 +383,18 @@ def get_history(record_id: str):
     return JSONResponse({"error": "记录不存在"}, status_code=404)
 
 
+@app.delete("/api/history/{record_id}")
+def delete_history(record_id: str):
+    """删除指定的单条历史记录；同站点其他记录、已下载文件与本站清单均保留。"""
+    history = _load_history()
+    record = next((r for r in history if r.get("id") == record_id), None)
+    if not record:
+        return JSONResponse({"error": "记录不存在"}, status_code=404)
+    history = [r for r in history if r.get("id") != record_id]
+    _save_history(history)
+    return {"ok": True, "deleted": record_id}
+
+
 @app.get("/api/tasks/{task_id}")
 def get_task(task_id: str):
     task = tasks.get(task_id)
