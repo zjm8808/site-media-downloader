@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import datetime
+import json
 import mimetypes
 import os
 import re
+import threading
 from urllib.parse import urlparse
 
 import requests
@@ -13,6 +16,62 @@ from . import config
 _INVALID_CHARS = re.compile(r'[\\/:*?"<>|\r\n]+')
 _SAFE_HOST = re.compile(r"[^\w.-]+")
 _WS = re.compile(r"\s+")
+
+# 已下载资源清单（URL 级持久化日志）：按站点分目录存放，每个站点根目录一份；
+# 二次任务自动比对本站清单，跳过已下载项目。
+_registry_lock = threading.Lock()
+_registry_cache: dict[str, dict] = {}
+
+
+def _registry_path(domain: str) -> str:
+    return os.path.join(config.DOWNLOAD_DIR, domain, ".downloaded.json")
+
+
+def _load_registry(domain: str) -> dict:
+    if domain in _registry_cache:
+        return _registry_cache[domain]
+    try:
+        if os.path.isfile(_registry_path(domain)):
+            with open(_registry_path(domain), encoding="utf-8") as fh:
+                data = json.load(fh)
+            reg = data if isinstance(data, dict) and isinstance(data.get("urls"), dict) else {"urls": {}}
+        else:
+            reg = {"urls": {}}
+    except Exception:  # noqa: BLE001
+        reg = {"urls": {}}
+    _registry_cache[domain] = reg
+    return reg
+
+
+def _save_registry(domain: str, reg: dict) -> None:
+    os.makedirs(os.path.dirname(_registry_path(domain)), exist_ok=True)
+    tmp = _registry_path(domain) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(reg, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, _registry_path(domain))
+
+
+def is_downloaded(domain: str, url: str) -> bool:
+    with _registry_lock:
+        return url in _load_registry(domain).get("urls", {})
+
+
+def mark_downloaded(domain: str, url: str, rel: str, size: int, title: str) -> None:
+    with _registry_lock:
+        reg = _load_registry(domain)
+        reg.setdefault("urls", {})[url] = {
+            "rel": rel,
+            "size": size,
+            "title": title,
+            "ts": datetime.datetime.now().isoformat(timespec="seconds"),
+        }
+        _save_registry(domain, reg)
+
+
+def clear_registry(domain: str) -> None:
+    """删除站点后清空其内存清单缓存，避免下次下载误跳过。"""
+    with _registry_lock:
+        _registry_cache.pop(domain, None)
 
 
 def _safe_host(url: str) -> str:
@@ -47,7 +106,8 @@ def download_one(url: str, dest_dir: str, index: int,
                  session: requests.Session, on_item, *,
                  domain: str, title: str, mtype: str,
                  min_width: int = 0, min_height: int = 0,
-                 min_image_bytes: int = 0, min_video_bytes: int = 0) -> None:
+                 min_image_bytes: int = 0, min_video_bytes: int = 0,
+                 overwrite: bool = False) -> None:
     """下载单个媒体文件；不满足尺寸/大小阈值则丢弃并回调 filtered。
 
     on_item(url, path, size, status, error, width, height, title)
@@ -57,6 +117,12 @@ def download_one(url: str, dest_dir: str, index: int,
     os.makedirs(host_dir, exist_ok=True)
     headers = {"User-Agent": config.USER_AGENT, "Referer": url}
 
+    # 增量模式：先按本站已下载清单比对，已下载过的直接跳过，不重复请求
+    if not overwrite and is_downloaded(domain, url):
+        on_item(url, None, 0, "skip", "已下载过（清单记录），跳过",
+                None, None, title)
+        return
+
     try:
         resp = session.get(url, headers=headers, timeout=config.REQUEST_TIMEOUT, stream=True)
         resp.raise_for_status()
@@ -64,7 +130,7 @@ def download_one(url: str, dest_dir: str, index: int,
         name = _safe_name(url, index, content_type)
         path = os.path.join(host_dir, name)
 
-        if os.path.exists(path) and os.path.getsize(path) > 0:
+        if os.path.exists(path) and os.path.getsize(path) > 0 and not overwrite:
             on_item(url, path, os.path.getsize(path), "skip", None,
                     None, None, title)
             return
@@ -118,6 +184,8 @@ def download_one(url: str, dest_dir: str, index: int,
                 return
 
         on_item(url, path, total, "ok", None, width, height, title)
+        rel = os.path.relpath(path, dest_dir).replace(os.sep, "/")
+        mark_downloaded(domain, url, rel, total, title)
     except Exception as exc:  # noqa: BLE001
         on_item(url, None, 0, "error", f"{type(exc).__name__}: {exc}",
                 None, None, title)
