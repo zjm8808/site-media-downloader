@@ -135,6 +135,7 @@ def _record_history(task: dict) -> None:
         "status": task["status"],
         "max_depth": task["max_depth"],
         "max_pages": task["max_pages"],
+        "mode": task["mode"],
         "media_total": task["media_total"],
         "ok": task["ok"],
         "skipped": task["skipped"],
@@ -159,9 +160,12 @@ class TaskCreate(BaseModel):
     min_height: int = 0         # 图片最小高度 px
     min_image_kb: float = 0     # 图片最小大小 KB
     min_video_mb: float = 0     # 视频最小大小 MB
+    # incremental=仅下载更新（跳过已存在）；overwrite=全部重下（覆盖已有）
+    mode: str = "incremental"
 
 
 def _new_task(url: str, body: TaskCreate) -> dict:
+    mode = body.mode if body.mode in ("incremental", "overwrite") else "incremental"
     return {
         "id": uuid.uuid4().hex[:12],
         "status": "pending",
@@ -170,6 +174,8 @@ def _new_task(url: str, body: TaskCreate) -> dict:
         "max_pages": body.max_pages or config.DEFAULT_MAX_PAGES,
         "concurrency": body.concurrency or config.DEFAULT_CONCURRENCY,
         "types": body.types,
+        "mode": mode,
+        "overwrite": mode == "overwrite",
         "min_width": body.min_width or 0,
         "min_height": body.min_height or 0,
         "min_image_bytes": int((body.min_image_kb or 0) * 1024),
@@ -242,6 +248,7 @@ def _run_task(task_id: str) -> None:
                     min_width=task["min_width"], min_height=task["min_height"],
                     min_image_bytes=task["min_image_bytes"],
                     min_video_bytes=task["min_video_bytes"],
+                    overwrite=task["overwrite"],
                 ))
 
         result = browser_crawler.crawl_browser(
@@ -352,7 +359,7 @@ def create_task(body: TaskCreate):
 
 def _summary(task: dict) -> dict:
     return {k: task[k] for k in (
-        "id", "status", "url", "max_depth", "max_pages", "concurrency",
+        "id", "status", "url", "max_depth", "max_pages", "concurrency", "mode",
         "media_total", "ok", "skipped", "filtered", "failed", "dest_dir",
     )}
 
