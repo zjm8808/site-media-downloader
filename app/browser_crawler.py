@@ -7,16 +7,21 @@ from . import config, scraper
 
 
 def crawl_browser(start_url: str, max_depth: int, max_pages: int,
-                  on_log=None, on_progress=None, on_media=None) -> scraper.ScrapeResult:
+                  on_log=None, on_progress=None, on_media=None,
+                  should_stop=None) -> scraper.ScrapeResult:
     """用无头浏览器逐页渲染后抓取媒体链接与同域页面链接。
 
     相比 requests，能拿到 JS 渲染后 DOM 里出现的资源。
     on_progress(discovered: int) 每页解析后回调当前已发现媒体总数。
     on_media(new_media: dict[str, str], title: str) 每页新媒体即时回调，用于边抓边下。
+    should_stop() 返回 True 时尽快中止抓取。
     """
     result = scraper.ScrapeResult()
     visited: set[str] = set()
     queue: list[tuple[str, int]] = [(start_url, 0)]
+
+    def _stopped() -> bool:
+        return bool(should_stop and should_stop())
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
@@ -27,10 +32,12 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
         page = context.new_page()
 
         try:
-            while queue and len(visited) < max_pages:
+            while queue and len(visited) < max_pages and not _stopped():
                 url, depth = queue.pop(0)
                 if url in visited:
                     continue
+                if _stopped():
+                    break
                 visited.add(url)
 
                 try:
