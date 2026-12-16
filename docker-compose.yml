@@ -7,10 +7,10 @@ services:
     ports:
       - "8090:8000"
     volumes:
-      # 冒号左侧改成群晖上实际存放媒体的目录，例如 /volume1/media/downloads
-      - ./downloads:/data/downloads
+      # 媒体文件保存到群晖 /volume2/video（容器内 /data/downloads）
+      - /volume2/video:/data/downloads
     environment:
       - MAX_DEPTH=3          # 递归抓取深度，1 表示只抓首页
       - MAX_PAGES=200        # 最多抓取页面数，防止整站过大
-      - CONCURRENCY=8        # 下载并发数
+      - CONCURRENCY=4        # 下载并发数
       - REQUEST_TIMEOUT=15    # 单请求超时（秒）

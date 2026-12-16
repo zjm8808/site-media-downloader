@@ -1,4 +1,5 @@
-FROM python:3.11-slim
+# 自带 Chromium 与系统依赖的 Playwright 官方 Python 镜像
+FROM mcr.microsoft.com/playwright/python:v1.49.0-jammy
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -16,7 +17,7 @@ COPY app ./app
 ENV DOWNLOAD_DIR=/data/downloads \
     MAX_DEPTH=3 \
     MAX_PAGES=200 \
-    CONCURRENCY=8 \
+    CONCURRENCY=4 \
     REQUEST_TIMEOUT=15
 
 EXPOSE 8000

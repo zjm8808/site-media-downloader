@@ -1,10 +1,11 @@
 import os
 
+APP_VERSION = "1.2.0"
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/data/downloads")
 
 DEFAULT_MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "3"))
 DEFAULT_MAX_PAGES = int(os.environ.get("MAX_PAGES", "200"))
-DEFAULT_CONCURRENCY = int(os.environ.get("CONCURRENCY", "8"))
+DEFAULT_CONCURRENCY = int(os.environ.get("CONCURRENCY", "4"))
 REQUEST_TIMEOUT = int(os.environ.get("REQUEST_TIMEOUT", "15"))
 
 USER_AGENT = (
