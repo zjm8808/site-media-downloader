@@ -1,12 +1,28 @@
 from __future__ import annotations
 
 import os
+import re
 from urllib.parse import urljoin, urlparse, urldefrag
 
 import requests
 from bs4 import BeautifulSoup
 
 from . import config
+
+# 脚本 / 样式文本里出现的媒体链接（绝对、协议相对、相对路径均可）
+_MEDIA_RE = re.compile(
+    r'(?:https?:)?//[^\s"'<>\\)(]+|'
+    r'[\w./-]+\.(?:jpe?g|png|gif|webp|bmp|svg|avif|ico|mp4|webm|mov|mkv|avi|m4v|ts|flv)',
+    re.I,
+)
+_URL_IN_CSS = re.compile(r'url\(\s*["\']?([^"\')]+)["\']?\s*\)')
+
+# 常见懒加载 / 数据属性
+_LAZY_ATTRS = (
+    "src", "data-src", "data-original", "data-lazy", "data-lazy-src",
+    "data-echo", "data-url", "data-image", "data-href", "data-lazy-srcset",
+    "data-srcset", "srcset", "data",
+)
 
 
 def _norm(url: str) -> str:
@@ -16,7 +32,7 @@ def _norm(url: str) -> str:
     return url.strip()
 
 
-def _same_domain(a: str, b: str) -> bool:
+def same_domain(a: str, b: str) -> bool:
     return urlparse(a).netloc.lower() == urlparse(b).netloc.lower()
 
 
@@ -40,55 +56,129 @@ def _add_media(found: dict[str, str], base_url: str, raw: str | None) -> None:
         found[url] = mtype
 
 
+def _add_text_urls(found: dict[str, str], base_url: str, text: str) -> None:
+    """从脚本 / 样式 / 纯文本中正则提取媒体链接。"""
+    if not text:
+        return
+    for match in _MEDIA_RE.findall(text):
+        _add_media(found, base_url, match)
+    for match in _URL_IN_CSS.findall(text):
+        _add_media(found, base_url, match)
+
+
 def extract_media(soup: BeautifulSoup, base_url: str) -> dict[str, str]:
     found: dict[str, str] = {}
 
+    # 图片标签：覆盖多种懒加载属性与 srcset
     for img in soup.find_all("img"):
-        for attr in ("src", "data-src", "data-original", "data-lazy-src"):
+        for attr in _LAZY_ATTRS:
             _add_media(found, base_url, img.get(attr))
-        srcset = img.get("srcset")
-        if srcset:
-            for part in srcset.split(","):
-                candidate = part.strip().split(" ")[0]
-                if candidate:
-                    _add_media(found, base_url, candidate)
 
+    # <picture> 内的 <source srcset>
+    for source in soup.find_all("source"):
+        for attr in ("src", "srcset", "data-src", "data-srcset"):
+            _add_media(found, base_url, source.get(attr))
+
+    # meta 开放图谱
     for meta in soup.find_all("meta"):
         prop = (meta.get("property") or meta.get("name") or "").lower()
         if prop in ("og:image", "og:image:url", "twitter:image",
                     "og:video", "og:video:url", "og:video:secure_url"):
             _add_media(found, base_url, meta.get("content"))
 
-    for tag in soup.find_all(["video", "source", "audio"]):
+    # video / audio / source 与封面
+    for tag in soup.find_all(["video", "audio", "source"]):
         _add_media(found, base_url, tag.get("src"))
         if tag.get("poster"):
             _add_media(found, base_url, tag.get("poster"))
 
-    for a in soup.find_all("a"):
+    # a / area 直链
+    for a in soup.find_all(["a", "area"]):
         _add_media(found, base_url, a.get("href"))
+
+    # link 预加载 / 图标 / 图片资源
+    for link in soup.find_all("link"):
+        _add_media(found, base_url, link.get("href"))
+
+    # 内联 style 里的 background-image
+    for tag in soup.find_all(style=True):
+        _add_text_urls(found, base_url, tag.get("style"))
+
+    # <script> 文本中藏的媒体链接
+    for script in soup.find_all("script"):
+        _add_text_urls(found, base_url, script.string or script.get_text())
+
+    # <style> 文本中的背景图
+    for style in soup.find_all("style"):
+        _add_text_urls(found, base_url, style.string or style.get_text())
 
     return found
 
 
+def _id_attribute_links(soup: BeautifulSoup, base_url: str) -> list[str]:
+    """从元素的 albumId/modelId/data-id 等属性中提取数字 ID，按常见模板拼详情链接。
+
+    覆盖部分站点用 onclick + 自定义属性、由 JS 拼接详情 URL、静态 HTML 无 <a> 的情况。
+    """
+    links: list[str] = []
+    # 属性名关键词 -> 候选相对路径模板（{id} 为数字占位）
+    templates = {
+        "album": ["/albums/album-{id}.html", "/album-{id}.html"],
+        "model": ["/models/model-{id}.html", "/model-{id}.html"],
+        "video": ["/videos/video-{id}.html", "/video-{id}.html"],
+        "post": ["/post-{id}.html", "/article/{id}.html"],
+    }
+    for tag in soup.find_all(True):
+        for attr, val in tag.attrs.items():
+            if not isinstance(val, str) or not val.isdigit():
+                continue
+            key = attr.lower()
+            for prefix, tmpls in templates.items():
+                if prefix in key:
+                    for tmpl in tmpls:
+                        url = _norm(urljoin(base_url, tmpl.format(id=val)))
+                        if url.startswith("http"):
+                            links.append(url)
+                    break
+    return links
+
+
 def extract_links(soup: BeautifulSoup, base_url: str) -> list[str]:
     links: list[str] = []
-    for a in soup.find_all("a", href=True):
-        url = _norm(urljoin(base_url, a["href"]))
-        if url.startswith("http"):
-            links.append(url)
+    for tag in soup.find_all(["a", "area", "iframe"]):
+        href = tag.get("href") or tag.get("src")
+        if href:
+            url = _norm(urljoin(base_url, href))
+            if url.startswith("http"):
+                links.append(url)
+    # onclick / 属性中拼出的详情链接
+    links.extend(_id_attribute_links(soup, base_url))
     return links
+
+
+def page_title(soup: BeautifulSoup) -> str:
+    """提取页面标题，优先 <title>，其次 og:title。"""
+    if soup.title and soup.title.string:
+        t = soup.title.string.strip()
+        if t:
+            return t
+    og = soup.find("meta", property="og:title")
+    if og and og.get("content"):
+        return og["content"].strip()
+    return ""
 
 
 class ScrapeResult:
     def __init__(self) -> None:
         self.pages: list[str] = []
-        self.media: dict[str, str] = {}
+        # url -> {"type": "image"|"video", "title": 所属页面标题}
+        self.media: dict[str, dict] = {}
         self.errors: list[str] = []
 
 
 def crawl(start_url: str, max_depth: int, max_pages: int,
           on_log=None) -> ScrapeResult:
-    """BFS 递归抓取同域页面，收集页面内出现的图片/视频直链。"""
+    """BFS 递归抓取同域页面，收集页面内出现的图片/视频直链及其页面标题。"""
     result = ScrapeResult()
     visited: set[str] = set()
     queue: list[tuple[str, int]] = [(start_url, 0)]
@@ -113,13 +203,21 @@ def crawl(start_url: str, max_depth: int, max_pages: int,
             if "html" not in ctype and "text" not in ctype:
                 continue
 
+            # 修复部分站点编码识别不准导致的乱码 / 链接丢失
+            if not resp.encoding or resp.encoding.lower() == "iso-8859-1":
+                resp.encoding = resp.apparent_encoding or resp.encoding
+
             soup = BeautifulSoup(resp.text, "html.parser")
             result.pages.append(url)
-            result.media.update(extract_media(soup, url))
+            title = page_title(soup)
+            found = extract_media(soup, url)
+            for media_url, mtype in found.items():
+                if media_url not in result.media:
+                    result.media[media_url] = {"type": mtype, "title": title}
 
             if depth < max_depth:
                 for link in extract_links(soup, url):
-                    if _same_domain(link, start_url) and link not in visited:
+                    if same_domain(link, start_url) and link not in visited:
                         queue.append((link, depth + 1))
 
             if on_log:
