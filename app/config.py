@@ -1,6 +1,6 @@
 import os
 
-APP_VERSION = "1.8.2"
+APP_VERSION = "1.8.3"
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/data/downloads")
 
 DEFAULT_MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "3"))
@@ -31,6 +31,16 @@ USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 )
+
+
+def normalize_proxy(raw: str) -> str:
+    """规范化代理地址：去空格；未带协议时默认补 http://；空串返回空（直连）。"""
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "http://" + raw
+    return raw
 
 IMAGE_EXT = {
     "jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "avif", "ico", "jfif",
