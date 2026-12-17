@@ -11,35 +11,45 @@ from . import config
 
 # 脚本 / 样式文本里出现的媒体链接（绝对、协议相对、相对路径均可）
 _MEDIA_RE = re.compile(
-    r'(?:https?:)?//[^\s"'<>\\)(]+|'
+    r'(?:https?:)?//[^\s"\'<>\\)(]+|'
     r'[\w./-]+\.(?:jpe?g|png|gif|webp|bmp|svg|avif|ico|jfif|mp4|webm|mov|mkv|avi|m4v|ts|flv|wmv|mpeg|mpg)',
     re.I,
 )
 _URL_IN_CSS = re.compile(r'url\(\s*["\']?([^"\')]+)["\']?\s*\)')
 
-# 常见懒加载 / 数据属性
-_LAZY_ATTRS = (
-    "src", "data-src", "data-original", "data-lazy", "data-lazy-src",
-    "data-echo", "data-url", "data-image", "data-href", "data-lazy-srcset",
-    "data-srcset", "srcset", "data", "data-original-src", "data-actual",
-    "data-lazy-img", "data-image-url", "data-pin", "data-src-lazy",
-    "data-cover", "data-thumb", "data-poster", "data-bg",
+# 原图 / 真实图属性：懒加载站点里这些属性存放真实大图，src 往往只是占位灰图
+_ORIGIN_ATTRS = (
+    "data-src", "data-original", "data-lazy", "data-lazy-src",
+    "data-echo", "data-url", "data-image", "data-href",
+    "data-original-src", "data-actual", "data-lazy-img",
+    "data-image-url", "data-pin", "data-src-lazy",
+    "data-cover", "data-poster", "data-bg",
 )
 
-# 属于 srcset / data-srcset 的属性，需要按逗号拆分候选 URL
-_SRCSET_ATTRS = {"srcset", "data-srcset", "data-lazy-srcset"}
+# 属于 srcset / data-srcset 的属性，只取其中宽度最大的候选
+_SRCSET_ATTRS = ("srcset", "data-srcset", "data-lazy-srcset")
 
 
-def _parse_srcset(text: str) -> list[str]:
-    """拆分 srcset：逗号分隔，每项取首个 token（去掉 1x/2x/400w 等描述符）。"""
+def _parse_srcset_best(text: str) -> str | None:
+    """从 srcset 中挑选宽度（400w 描述符）最大的候选 URL；无宽度描述符时取首项。"""
     if not text:
-        return []
-    urls: list[str] = []
+        return None
+    best_url: str | None = None
+    best_w = -1
     for part in text.split(","):
         tokens = part.strip().split()
-        if tokens:
-            urls.append(tokens[0])
-    return urls
+        if not tokens:
+            continue
+        u = tokens[0]
+        w = 0
+        for desc in tokens[1:]:
+            m = re.fullmatch(r"(\d+)w", desc)
+            if m:
+                w = int(m.group(1))
+                break
+        if w > best_w:
+            best_url, best_w = u, w
+    return best_url
 
 
 def _norm(url: str) -> str:
@@ -49,8 +59,35 @@ def _norm(url: str) -> str:
     return url.strip()
 
 
+# 新浪图床尺寸段：small/bmiddle/mw690/mw1024/mw2000 均为压缩档，large 为原图档
+_SINA_SIZE_SEG = re.compile(r"^(https?://[^/]+/)(?:small|bmiddle|mw690|mw1024|mw2000)/")
+
+
+def _upgrade_to_original(url: str) -> str:
+    """已知图床：把缩略 / 中等尺寸段升级为原图段。目前覆盖新浪 sinaimg。"""
+    if "sinaimg.cn" in urlparse(url).netloc:
+        return _SINA_SIZE_SEG.sub(r"\1large/", url)
+    return url
+
+
+def _host(url: str) -> str:
+    return urlparse(url).netloc.lower().split(":")[0]
+
+
+def _registered(host: str) -> str:
+    """取注册主域（最后两段），用于把 www/img/list 等兄弟子域归为同域。"""
+    parts = host.split(".")
+    return ".".join(parts[-2:]) if len(parts) >= 2 else host
+
+
 def same_domain(a: str, b: str) -> bool:
-    return urlparse(a).netloc.lower() == urlparse(b).netloc.lower()
+    """同主域即放行：允许 www / img / list 等子域之间互相递归，避免漏掉子域页面。"""
+    ha, hb = _host(a), _host(b)
+    if not ha or not hb:
+        return False
+    if ha == hb:
+        return True
+    return _registered(ha) == _registered(hb)
 
 
 def guess_type(url: str) -> str | None:
@@ -78,6 +115,7 @@ def _is_blocked(url: str) -> bool:
 def _add_media(found: dict[str, str], base_url: str, raw: str | None) -> None:
     if not raw:
         return
+    raw = _upgrade_to_original(raw)
     url = _norm(urljoin(base_url, raw))
     if not url.startswith("http"):
         return
@@ -101,22 +139,29 @@ def _add_text_urls(found: dict[str, str], base_url: str, text: str) -> None:
 def extract_media(soup: BeautifulSoup, base_url: str) -> dict[str, str]:
     found: dict[str, str] = {}
 
-    # 图片标签：覆盖多种懒加载属性与 srcset
+    # 图片标签：优先原图属性；懒加载站点 src 常是占位灰图，有原图属性时不再采用 src
     for img in soup.find_all("img"):
-        for attr in _LAZY_ATTRS:
-            val = img.get(attr)
-            if attr in _SRCSET_ATTRS:
-                for u in _parse_srcset(val):
-                    _add_media(found, base_url, u)
-            else:
-                _add_media(found, base_url, val)
+        origin_attr_hit = False
+        for attr in _ORIGIN_ATTRS:
+            if img.get(attr):
+                _add_media(found, base_url, img.get(attr))
+                origin_attr_hit = True
+        # srcset 各尺寸候选只保留宽度最大那张
+        for attr in _SRCSET_ATTRS:
+            best = _parse_srcset_best(img.get(attr))
+            if best:
+                _add_media(found, base_url, best)
+        if not origin_attr_hit:
+            # 无原图属性：回退 src（srcset 是其高清候选，不影响 src 保留）
+            _add_media(found, base_url, img.get("src"))
 
     # <picture> 内的 <source srcset>
     for source in soup.find_all("source"):
-        for attr in ("src", "data-src", "data-srcset"):
-            _add_media(found, base_url, source.get(attr))
-        for u in _parse_srcset(source.get("srcset")):
-            _add_media(found, base_url, u)
+        _add_media(found, base_url, source.get("src"))
+        _add_media(found, base_url, source.get("data-src"))
+        best = _parse_srcset_best(source.get("srcset"))
+        if best:
+            _add_media(found, base_url, best)
 
     # meta 开放图谱
     for meta in soup.find_all("meta"):
@@ -188,7 +233,7 @@ def _id_attribute_links(soup: BeautifulSoup, base_url: str) -> list[str]:
     return links
 
 
-_JS_LINK_RE = re.compile(r'(?:https?:)?//[^\s"'<>\\)(]+|/[\w./?=&%#-]+')
+_JS_LINK_RE = re.compile(r'(?:https?:)?//[^\s"\'<>\\)(]+|/[\w./?=&%#-]+')
 
 
 def _js_handler_links(soup: BeautifulSoup, base_url: str) -> list[str]:
