@@ -47,6 +47,15 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
                         page.goto(url, wait_until="domcontentloaded",
                                   timeout=config.REQUEST_TIMEOUT * 1000)
                         page.wait_for_timeout(1500)
+                        # 分段滚动到底，触发滚动懒加载的图片/视频
+                        last_height = page.evaluate("document.body.scrollHeight")
+                        for _ in range(3):
+                            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                            page.wait_for_timeout(400)
+                            new_height = page.evaluate("document.body.scrollHeight")
+                            if new_height == last_height:
+                                break
+                            last_height = new_height
                     except Exception:
                         # 即使导航超时，也尝试取当前已渲染内容继续解析
                         pass

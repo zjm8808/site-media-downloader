@@ -74,6 +74,16 @@ def clear_registry(domain: str) -> None:
         _registry_cache.pop(domain, None)
 
 
+def _cleanup_empty_dirs(host_dir: str) -> None:
+    """文件被丢弃后回退清理空的标题目录与站点目录（不递归、不删除已有历史文件）。"""
+    for d in (host_dir, os.path.dirname(host_dir)):
+        try:
+            if d and os.path.isdir(d) and not os.listdir(d):
+                os.rmdir(d)
+        except OSError:
+            pass
+
+
 def _safe_host(url: str) -> str:
     return _SAFE_HOST.sub("_", urlparse(url).netloc)[:60]
 
@@ -114,7 +124,6 @@ def download_one(url: str, dest_dir: str, index: int,
     """
     folder = safe_folder(title, url)
     host_dir = os.path.join(dest_dir, domain, folder)
-    os.makedirs(host_dir, exist_ok=True)
     headers = {"User-Agent": config.USER_AGENT, "Referer": url}
 
     # 增量模式：先按本站已下载清单比对，已下载过的直接跳过，不重复请求
@@ -147,6 +156,8 @@ def download_one(url: str, dest_dir: str, index: int,
             except ValueError:
                 pass
 
+        # 确定要落盘时才创建目录；未下载成功不留空目录
+        os.makedirs(host_dir, exist_ok=True)
         total = 0
         with open(path, "wb") as fh:
             for chunk in resp.iter_content(1 << 16):
@@ -156,12 +167,14 @@ def download_one(url: str, dest_dir: str, index: int,
 
         if total == 0:
             os.remove(path)
+            _cleanup_empty_dirs(host_dir)
             on_item(url, None, 0, "error", "empty file", None, None, title)
             return
 
         # 文件大小过滤
         if size_limit > 0 and total < size_limit:
             os.remove(path)
+            _cleanup_empty_dirs(host_dir)
             on_item(url, None, total, "filtered", "小于最小文件大小",
                     None, None, title)
             return
@@ -173,12 +186,14 @@ def download_one(url: str, dest_dir: str, index: int,
                     width, height = im.size
             except Exception as exc:  # noqa: BLE001
                 os.remove(path)
+                _cleanup_empty_dirs(host_dir)
                 on_item(url, None, total, "error",
                         f"无法读取图片尺寸: {type(exc).__name__}", None, None, title)
                 return
 
             if (min_width > 0 and width < min_width) or (min_height > 0 and height < min_height):
                 os.remove(path)
+                _cleanup_empty_dirs(host_dir)
                 on_item(url, None, total, "filtered",
                         f"尺寸 {width}x{height} 低于阈值", width, height, title)
                 return
@@ -187,5 +202,6 @@ def download_one(url: str, dest_dir: str, index: int,
         rel = os.path.relpath(path, dest_dir).replace(os.sep, "/")
         mark_downloaded(domain, url, rel, total, title)
     except Exception as exc:  # noqa: BLE001
+        _cleanup_empty_dirs(host_dir)
         on_item(url, None, 0, "error", f"{type(exc).__name__}: {exc}",
                 None, None, title)
