@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.requests import Request
 
-from . import browser_crawler, config, downloader, scraper
+from . import browser_crawler, config, downloader, scraper, site_state
 
 app = FastAPI(title="Site Media Downloader", version=config.APP_VERSION)
 
@@ -27,6 +27,11 @@ os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
 
 tasks: dict[str, dict] = {}
 tasks_lock = threading.Lock()
+
+# 内存减负：任务明细只保留最近 N 条用于界面展示，其余只靠计数统计，避免百万级资源撑爆内存
+ITEMS_KEEP = 500
+# 历史记录里保留的文件摘要条数（历史表只展示统计，不全量落盘明细）
+HISTORY_ITEMS_KEEP = 100
 
 # 账号体系持久化文件（密码哈希 + 已登录会话，存放在持久化下载卷下）
 AUTH_FILE = os.path.join(config.DOWNLOAD_DIR, ".auth.json")
@@ -125,7 +130,7 @@ def _record_history(task: dict) -> None:
          "size": it.get("size"), "status": it.get("status"),
          "error": it.get("error"),
          "width": it.get("width"), "height": it.get("height")}
-        for it in task["items"]
+        for it in task["items"][-HISTORY_ITEMS_KEEP:]
     ]
     record = {
         "id": task["id"],
@@ -157,10 +162,18 @@ class TaskCreate(BaseModel):
     max_pages: int | None = None
     concurrency: int | None = None
     types: list[str] = ["image", "video"]
-    min_width: int = 0          # 图片最小宽度 px
-    min_height: int = 0         # 图片最小高度 px
+    min_width: int = 300        # 图片最小宽度 px
+    min_height: int = 300       # 图片最小高度 px
     min_image_kb: float = 0     # 图片最小大小 KB
     min_video_mb: float = 0     # 视频最小大小 MB
+    max_image_kb: float = 0     # 图片最大大小 KB，0 不限制
+    max_video_mb: float = 0     # 视频最大大小 MB，0 不限制
+    exclude_exts: list[str] = []  # 排除的扩展名（jpg/png/mp4 等）
+    include_keywords: list[str] = []  # 媒体 URL 需包含任一关键词才下载（空=不限）
+    exclude_keywords: list[str] = []  # 媒体 URL 含任一关键词则排除（空=不限）
+    name_prefix: str = ""        # 文件名前缀
+    name_template: str = "original"  # original=序号_主机_原名；title=序号_标题_原名；prefix=前缀_序号_原名
+    index_start: int = 1         # 序号起始值
     # incremental=仅下载更新（跳过已存在）；overwrite=全部重下（覆盖已有）
     mode: str = "incremental"
 
@@ -181,6 +194,14 @@ def _new_task(url: str, body: TaskCreate) -> dict:
         "min_height": body.min_height or 0,
         "min_image_bytes": int((body.min_image_kb or 0) * 1024),
         "min_video_bytes": int((body.min_video_mb or 0) * 1024 * 1024),
+        "max_image_bytes": int((body.max_image_kb or 0) * 1024),
+        "max_video_bytes": int((body.max_video_mb or 0) * 1024 * 1024),
+        "exclude_exts": [e.lower().strip().lstrip(".") for e in (body.exclude_exts or []) if e.strip()],
+        "include_keywords": [k.strip() for k in (body.include_keywords or []) if k.strip()],
+        "exclude_keywords": [k.strip() for k in (body.exclude_keywords or []) if k.strip()],
+        "name_prefix": (body.name_prefix or "").strip(),
+        "name_template": body.name_template or "original",
+        "index_start": max(1, body.index_start or 1),
         "logs": [],
         "items": [],
         "errors": [],
@@ -205,6 +226,7 @@ def _run_task(task_id: str) -> None:
         os.makedirs(dest_dir, exist_ok=True)
         task["dest_dir"] = dest_dir
         domain = urlparse(task["url"]).netloc
+        state_dir = os.path.join(dest_dir, domain)
 
         pool = ThreadPoolExecutor(max_workers=task["concurrency"])
         futures: list = []
@@ -225,6 +247,8 @@ def _run_task(task_id: str) -> None:
                      "status": status, "error": error,
                      "width": width, "height": height, "title": title}
                 )
+                if len(task["items"]) > ITEMS_KEEP:
+                    del task["items"][: len(task["items"]) - ITEMS_KEEP]
                 if status == "ok":
                     task["ok"] += 1
                 elif status == "skip":
@@ -233,27 +257,60 @@ def _run_task(task_id: str) -> None:
                     task["filtered"] += 1
                 else:
                     task["failed"] += 1
+                # 成功 / 跳过 / 过滤出清待下载清单；失败项保留在 pending 供下次续传
+                if status in ("ok", "skip", "filtered"):
+                    site_state.remove_pending(state_dir, [url])
+
+        def _submit(media_url: str, mtype: str, title: str, referer: str | None) -> None:
+            # 先把待下载直链落盘，崩溃 / 网页域中断后可凭清单续传；再提交下载线程池
+            site_state.add_pending(state_dir, {
+                media_url: {"type": mtype, "title": title, "referer": referer}
+            })
+            with tasks_lock:
+                counter["i"] += 1
+                idx = counter["i"]
+            futures.append(pool.submit(
+                downloader.download_one,
+                media_url, dest_dir, idx, None, on_item,
+                domain=domain, title=title, mtype=mtype,
+                min_width=task["min_width"], min_height=task["min_height"],
+                min_image_bytes=task["min_image_bytes"],
+                min_video_bytes=task["min_video_bytes"],
+                max_image_bytes=task["max_image_bytes"],
+                max_video_bytes=task["max_video_bytes"],
+                exclude_exts=task["exclude_exts"],
+                name_prefix=task["name_prefix"],
+                name_template=task["name_template"],
+                index_start=task["index_start"],
+                overwrite=task["overwrite"],
+                referer=referer,
+            ))
 
         def on_media(page_media: dict[str, str], title: str, page_url: str) -> None:
             # 每解析完一页，把该页新媒体直接提交下载线程池，边抓边下
+            inc = task["include_keywords"]
+            exc = task["exclude_keywords"]
             for media_url, mtype in page_media.items():
                 if mtype not in task["types"]:
                     continue
+                url_l = media_url.lower()
+                if inc and not any(k.lower() in url_l for k in inc):
+                    continue
+                if exc and any(k.lower() in url_l for k in exc):
+                    continue
                 if task["stop"]:
                     return
-                with tasks_lock:
-                    counter["i"] += 1
-                    idx = counter["i"]
-                futures.append(pool.submit(
-                    downloader.download_one,
-                    media_url, dest_dir, idx, None, on_item,
-                    domain=domain, title=title, mtype=mtype,
-                    min_width=task["min_width"], min_height=task["min_height"],
-                    min_image_bytes=task["min_image_bytes"],
-                    min_video_bytes=task["min_video_bytes"],
-                    overwrite=task["overwrite"],
-                    referer=page_url,
-                ))
+                _submit(media_url, mtype, title, page_url)
+
+        # 续传上次崩溃 / 中断遗留、尚未下载的直链；已在下载清单内的直接清出 pending
+        for p_url, p_meta in site_state.load_pending(state_dir).items():
+            if task["stop"]:
+                break
+            if downloader.is_downloaded(domain, p_url):
+                site_state.remove_pending(state_dir, [p_url])
+                continue
+            _submit(p_url, p_meta.get("type", "image"),
+                    p_meta.get("title", ""), p_meta.get("referer"))
 
         result = browser_crawler.crawl_browser(
             task["url"],
@@ -263,6 +320,7 @@ def _run_task(task_id: str) -> None:
             on_progress=on_progress,
             on_media=on_media,
             should_stop=lambda: task["stop"],
+            state_dir=state_dir,
         )
         task["pages"] = result.pages
         task["errors"] = result.errors
@@ -289,6 +347,12 @@ def _run_task(task_id: str) -> None:
             _record_history(task)
         except Exception as exc:  # noqa: BLE001
             task["logs"].append(f"history save failed: {type(exc).__name__}")
+        sd = locals().get("state_dir")
+        if sd:
+            try:
+                site_state.clear_pending_cache(sd)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 class SetupIn(BaseModel):
@@ -359,13 +423,24 @@ def change_password(body: ChangePasswordIn, request: Request):
     return {"ok": True}
 
 
+def _normalize_start(raw: str) -> str:
+    """输入为网址则原样返回；否则按关键词拼成 Bing 图片搜索结果页作为抓取入口。"""
+    raw = (raw or "").strip()
+    if raw.startswith(("http://", "https://")):
+        return raw
+    from urllib.parse import quote
+    return f"https://www.bing.com/images/search?q={quote(raw)}"
+
+
 @app.post("/api/tasks")
 def create_task(body: TaskCreate):
-    if not body.url.startswith(("http://", "https://")):
-        return JSONResponse({"error": "URL 必须以 http:// 或 https:// 开头"}, status_code=400)
+    start_url = _normalize_start(body.url)
+    if not start_url.startswith(("http://", "https://")):
+        return JSONResponse({"error": "请输入有效网址或搜索关键词"}, status_code=400)
+    body.url = start_url
     task = _new_task(body.url, body)
     tasks[task["id"]] = task
-    threading.Thread(target=_run_task, args=(task["id",]), daemon=True).start()
+    threading.Thread(target=_run_task, args=(task["id"],), daemon=True).start()
     return {"id": task["id"]}
 
 
