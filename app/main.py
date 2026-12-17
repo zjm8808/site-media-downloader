@@ -156,8 +156,40 @@ def _record_history(task: dict) -> None:
         _save_history(history)
 
 
+# 批量站点队列持久化文件（关闭网页 / 重启容器后仍能按清单自动续跑）
+BATCH_FILE = os.path.join(config.DOWNLOAD_DIR, ".batch_queue.json")
+# 内存中的当前批次；磁盘为权威状态，重启后从磁盘恢复
+batch: dict | None = None
+
+
+def _load_batch() -> dict | None:
+    try:
+        if os.path.isfile(BATCH_FILE):
+            with open(BATCH_FILE, encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and isinstance(data.get("entries"), list) and data["entries"]:
+                return data
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _save_batch(b: dict | None) -> None:
+    if b is None:
+        try:
+            if os.path.isfile(BATCH_FILE):
+                os.remove(BATCH_FILE)
+        except OSError:  # noqa: BLE001
+            pass
+        return
+    tmp = BATCH_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(b, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, BATCH_FILE)
+
+
 class TaskCreate(BaseModel):
-    url: str
+    url: str = ""
     max_depth: int | None = None
     max_pages: int | None = None
     concurrency: int | None = None
@@ -213,8 +245,148 @@ def _new_task(url: str, body: TaskCreate) -> dict:
         "filtered": 0,
         "failed": 0,
         "dest_dir": None,
+        "batch_id": None,
+        "entry_index": None,
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
     }
+
+
+def _make_batch(urls: list[str], body: TaskCreate) -> dict:
+    """把去重、规范化后的站点清单组织成一个持久化批次。"""
+    entries: list[dict] = []
+    seen: set[str] = set()
+    for raw in urls:
+        u = _normalize_start(raw)
+        if not u.startswith(("http://", "https://")):
+            continue
+        if u in seen:
+            continue
+        seen.add(u)
+        entries.append({
+            "url": u, "status": "pending", "task_id": None,
+            "media_total": 0, "ok": 0, "skipped": 0, "filtered": 0, "failed": 0,
+        })
+    return {
+        "id": uuid.uuid4().hex[:12],
+        "status": "running",
+        "settings": body.model_dump(),
+        "entries": entries,
+        "cursor": 0,
+        "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "finished_at": None,
+    }
+
+
+def _start_next_entry() -> None:
+    """串行调度：找到下一个待跑条目并起线程；全部完成则收尾批次。"""
+    global batch
+    if not batch or batch["status"] != "running":
+        return
+    entries = batch["entries"]
+    for i, e in enumerate(entries):
+        if e["status"] != "pending":
+            continue
+        body = TaskCreate(**batch["settings"])
+        task = _new_task(e["url"], body)
+        task["batch_id"] = batch["id"]
+        task["entry_index"] = i
+        tasks[task["id"]] = task
+        e["status"] = "running"
+        e["task_id"] = task["id"]
+        batch["cursor"] = i
+        _save_batch(batch)
+        threading.Thread(target=_run_task, args=(task["id"],), daemon=True).start()
+        return
+    # 没有待跑条目：批次收尾
+    if batch["status"] == "running":
+        batch["status"] = "done"
+        batch["finished_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+        _save_batch(batch)
+
+
+def _after_task(task: dict) -> None:
+    """单任务结束后回写批次条目；若批次仍在运行则排队下一个。"""
+    global batch
+    bid = task.get("batch_id")
+    if not bid:
+        return
+    if not batch or batch["id"] != bid:
+        return
+    idx = task.get("entry_index")
+    if idx is None:
+        return
+    e = batch["entries"][idx]
+    e["status"] = task["status"]
+    e["media_total"] = task["media_total"]
+    e["ok"] = task["ok"]
+    e["skipped"] = task["skipped"]
+    e["filtered"] = task["filtered"]
+    e["failed"] = task["failed"]
+    if batch["status"] == "running":
+        _save_batch(batch)
+        _start_next_entry()
+    else:
+        _save_batch(batch)
+
+
+def _restore_batch() -> None:
+    """容器启动：从持久化清单恢复未完成批次；上次中断站点按增量清单续传。"""
+    global batch
+    b = _load_batch()
+    if not b:
+        return
+    if b["status"] != "running":
+        batch = b
+        return
+    # 重启后旧内存线程已消失：running 条目回退 pending，准备重跑（pending 清单仍在磁盘）
+    for e in b["entries"]:
+        if e["status"] == "running":
+            e["status"] = "pending"
+            e["task_id"] = None
+    batch = b
+    _save_batch(batch)
+    _start_next_entry()
+
+
+def _batch_summary() -> dict:
+    """对外返回的批次状态（含当前条目、聚合计数与进度）。"""
+    global batch
+    if not batch:
+        return {"active": False}
+    entries = batch["entries"]
+    running_idx = next((i for i, e in enumerate(entries) if e["status"] == "running"), None)
+    agg = {"media_total": 0, "ok": 0, "skipped": 0, "filtered": 0, "failed": 0}
+    for e in entries:
+        for k in agg:
+            agg[k] += e.get(k, 0)
+    current = entries[running_idx] if running_idx is not None else None
+    return {
+        "active": batch["status"] in ("running",),
+        "id": batch["id"],
+        "status": batch["status"],
+        "total": len(entries),
+        "cursor": (running_idx + 1) if running_idx is not None else batch["cursor"],
+        "current_task_id": current["task_id"] if current else None,
+        "current_url": current["url"] if current else None,
+        "entries": entries,
+        "agg": agg,
+        "created_at": batch["created_at"],
+        "finished_at": batch["finished_at"],
+    }
+
+
+def _abort_batch(reason: str) -> None:
+    """停止整批：置 stopped，剩余待跑条目不再排队；reason 仅备注。"""
+    global batch
+    if not batch:
+        return
+    batch["status"] = "stopped"
+    batch["finished_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+    batch["note"] = reason
+    for e in batch["entries"]:
+        if e["status"] == "pending":
+            e["status"] = "stopped"
+    _save_batch(batch)
 
 
 def _run_task(task_id: str) -> None:
@@ -353,6 +525,10 @@ def _run_task(task_id: str) -> None:
                 site_state.clear_pending_cache(sd)
             except Exception:  # noqa: BLE001
                 pass
+        try:
+            _after_task(task)
+        except Exception as exc:  # noqa: BLE001
+            task["logs"].append(f"batch after-task failed: {type(exc).__name__}")
 
 
 class SetupIn(BaseModel):
@@ -444,6 +620,48 @@ def create_task(body: TaskCreate):
     return {"id": task["id"]}
 
 
+class BatchCreate(BaseModel):
+    urls: list[str]
+    settings: TaskCreate = TaskCreate()
+
+
+@app.get("/api/batch")
+def get_batch():
+    """当前批次状态；无运行批次时返回 active=false。"""
+    return _batch_summary()
+
+
+@app.post("/api/batch")
+def create_batch(body: BatchCreate):
+    """创建一个持久化批次，后端串行调度；关网页 / 重启容器后自动续跑。"""
+    global batch
+    if batch and batch["status"] == "running":
+        return JSONResponse({"error": "已有批次正在运行，请先停止后再提交"}, status_code=409)
+    if not body.urls:
+        return JSONResponse({"error": "请至少填写一个站点网址"}, status_code=400)
+    b = _make_batch(body.urls, body.settings)
+    if not b["entries"]:
+        return JSONResponse({"error": "没有可识别的有效网址"}, status_code=400)
+    batch = b
+    _save_batch(batch)
+    _start_next_entry()
+    return _batch_summary()
+
+
+@app.post("/api/batch/stop")
+def abort_batch():
+    """停止整批：中止当前任务，剩余待跑站点不再排队。"""
+    if not batch or batch["status"] != "running":
+        return JSONResponse({"error": "当前没有运行中的批次"}, status_code=400)
+    for e in batch["entries"]:
+        if e["status"] == "running" and e["task_id"]:
+            t = tasks.get(e["task_id"])
+            if t:
+                t["stop"] = True
+    _abort_batch("用户手动停止")
+    return {"ok": True}
+
+
 def _summary(task: dict) -> dict:
     return {k: task[k] for k in (
         "id", "status", "url", "max_depth", "max_pages", "concurrency", "mode",
@@ -492,13 +710,16 @@ def get_task(task_id: str):
 
 @app.post("/api/tasks/{task_id}/stop")
 def stop_task(task_id: str):
-    """请求停止正在运行的任务：置停止标志，爬虫与下载提交循环据此中止。"""
+    """请求停止正在运行的任务：置停止标志，爬虫与下载提交循环据此中止。
+    若该任务属于某批次，整批一并中止，后续待跑站点不再排队。"""
     task = tasks.get(task_id)
     if not task:
         return JSONResponse({"error": "任务不存在"}, status_code=404)
     if task["status"] in ("done", "error", "stopped"):
         return JSONResponse({"error": "任务已结束，无需停止"}, status_code=400)
     task["stop"] = True
+    if task.get("batch_id"):
+        _abort_batch("用户手动停止")
     return {"ok": True, "stopped": task_id}
 
 
@@ -530,6 +751,12 @@ def index():
     index_path = os.path.join(os.path.dirname(__file__), "static", "index.html")
     with open(index_path, encoding="utf-8") as fh:
         return HTMLResponse(fh.read())
+
+
+@app.on_event("startup")
+def _on_startup():
+    # 容器重启后，从持久化清单恢复未完成批次并自动续跑
+    _restore_batch()
 
 
 app.mount("/files", StaticFiles(directory=config.DOWNLOAD_DIR), name="files")
