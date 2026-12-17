@@ -70,7 +70,7 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
                             result.media[media_url] = {"type": mtype, "title": title}
                             new_media[media_url] = mtype
                     if on_media and new_media:
-                        on_media(new_media, title)
+                        on_media(new_media, title, url)
 
                     if depth < max_depth:
                         for link in scraper.extract_links(soup, url):
