@@ -4,8 +4,9 @@ services:
     image: site-media-downloader:latest
     container_name: site-media-downloader
     restart: unless-stopped
-    ports:
-      - "8090:8000"
+    # host 网络：复用宿主机网络栈与 IPv6 路由，避免 bridge 无 IPv6、仅走被干扰的 IPv4。
+    # host 模式下不能再写 ports 映射，服务直接监听宿主机 8090 端口。
+    network_mode: host
     volumes:
       # 媒体文件统一保存到专属目录（容器内 /data/downloads），不与 video 根目录其他文件混放
       - /volume2/video/media-downloads:/data/downloads

@@ -19,6 +19,8 @@ ENV DOWNLOAD_DIR=/data/downloads \
     CONCURRENCY=4 \
     REQUEST_TIMEOUT=15
 
-EXPOSE 8000
+EXPOSE 8090
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# host 网络模式：容器共享宿主机网络栈，可走宿主机 IPv6 出站（bridge 默认无 IPv6，
+# 到部分 Cloudflare 图库的 IPv4 路径在 TLS 层被重置）。端口直接监听宿主机 8090。
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8090"]
