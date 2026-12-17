@@ -1,6 +1,6 @@
 # Site Media Downloader（站点媒体批量下载器）
 
-当前版本：**v1.8.2**
+当前版本：**v1.8.3**
 
 一个可在群晖 Docker 中运行的轻量 Web 服务：输入站点首页，无头浏览器自动递归抓取**同域**页面中的图片、视频直链，并并发批量下载到群晖挂载目录，网页内可预览、可打包 ZIP 下载。
 
@@ -77,6 +77,7 @@ site-media-downloader/
 | `REQUEST_TIMEOUT` | `15` | 单个请求超时（秒） |
 | `RETRY_TIMES` | `2` | 连接重置 / 超时 / 5xx / 429 / 403 的额外重试次数 |
 | `RETRY_BACKOFF` | `0.6` | 重试退避基数（秒），按次数线性递增 |
+| `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` | （空） | 兜底出站代理；任务在高级选项填了代理时以任务代理为准，留空直连 |
 
 ## 接口说明
 
@@ -86,7 +87,7 @@ site-media-downloader/
 | `POST` | `/api/setup` | 首次初始化：`password`、`confirm`，成功返回会话 `token` |
 | `POST` | `/api/auth` | 登录：`password`，成功返回会话 `token` |
 | `POST` | `/api/change-password` | 登录态修改密码：`old_password`、`new_password`、`confirm`；改密后清空所有会话需重新登录 |
-| `POST` | `/api/tasks` | 创建下载任务，JSON：`url`、`max_depth`、`max_pages`、`concurrency`、`types`、`min_width`、`min_height`、`min_image_kb`、`min_video_mb`、`max_image_kb`、`max_video_mb`、`exclude_exts`、`include_keywords`、`exclude_keywords`、`name_prefix`、`name_template`、`index_start`、`mode`（`incremental` 仅增量跳过已存在 / `overwrite` 全部重下覆盖，默认 `incremental`） |
+| `POST` | `/api/tasks` | 创建下载任务，JSON：`url`、`max_depth`、`max_pages`、`concurrency`、`types`、`min_width`、`min_height`、`min_image_kb`、`min_video_mb`、`max_image_kb`、`max_video_mb`、`exclude_exts`、`include_keywords`、`exclude_keywords`、`name_prefix`、`name_template`、`index_start`、`mode`（`incremental` 仅增量跳过已存在 / `overwrite` 全部重下覆盖，默认 `incremental`）、`proxy`（出站代理 `http://host:port` 或 `socks5://host:port`，留空直连） |
 | `GET` | `/api/batch` | 当前批次状态：`active`、`total`、`cursor`、`current_task_id`、`current_url`、`entries`、聚合计数；无运行批次返回 `{"active":false}` |
 | `POST` | `/api/batch` | 创建持久化批次，JSON：`urls`（站点 URL 列表）、`settings`（同任务字段）；后端串行调度，关闭网页 / 重启容器后自动续跑；已有运行批次返回 409 |
 | `POST` | `/api/batch/stop` | 停止整批：中止当前任务，剩余待跑站点不再排队；已下载文件保留 |
@@ -119,6 +120,7 @@ DOWNLOAD_DIR=./downloads uvicorn app.main:app --reload --port 8090
 
 | 版本 | 说明 |
 | --- | --- |
+| v1.8.3 | 高级选项新增「出站代理」输入框：① 任务级代理随设置下发，网页无头浏览器抓取与媒体下载同时走该代理，留空直连；② 支持 HTTP / SOCKS5，只填 `主机:端口` 时默认按 HTTP 处理；③ 任务代理优先于 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY` 环境变量，环境变量作为兜底；④ 新增 PySocks 依赖供 requests 走 SOCKS5 |
 | v1.8.2 | 修复批量下载被必填校验拦截：单站 URL 框不再强制必填，只在高级选项「多站点批量」列表填网址时可直接提交，不再弹「请填写此字段」；两个入口都为空时才提示填写 |
 | v1.8.1 | 文件明细界面精简：① 文件预览列表默认折叠，标题条显示总条数，需要时再展开；② 展开后分页显示，可选每页 20 / 50 / 100 条或全部，上一页 / 下一页翻页；③ 每页条数选择记入本地浏览器偏好，刷新后保留；④ 看图器仍基于全部条目，翻页后弹窗大图可前后切换 |
 | v1.8.0 | 批量队列下沉后端并持久化，关闭网页 / 重启容器后整批自动续跑：① 多站点批次由后端串行调度，不再依赖浏览器页面，关掉标签页或整个浏览器当前站点照常下载、后续站点照常排队；② 批次清单落盘到下载卷 `.batch_queue.json`，容器重启后自动恢复未完成条目，上次中断站点按 `.pending.json` 增量清单补传；③ 新增 `/api/batch` 状态接口与整批停止接口，前端改为查询后端批次进度；④ 同一时刻只允许一个运行批次，重复提交返回 409；单任务失败不阻断整批，自动进入下一个 |
