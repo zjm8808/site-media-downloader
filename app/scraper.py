@@ -12,7 +12,7 @@ from . import config
 # 脚本 / 样式文本里出现的媒体链接（绝对、协议相对、相对路径均可）
 _MEDIA_RE = re.compile(
     r'(?:https?:)?//[^\s"\'<>\\)(]+|'
-    r'[\w./-]+\.(?:jpe?g|png|gif|webp|bmp|svg|avif|ico|mp4|webm|mov|mkv|avi|m4v|ts|flv)',
+    r'[\w./-]+\.(?:jpe?g|png|gif|webp|bmp|svg|avif|ico|jfif|mp4|webm|mov|mkv|avi|m4v|ts|flv|wmv|mpeg|mpg)',
     re.I,
 )
 _URL_IN_CSS = re.compile(r'url\(\s*["\']?([^"\')]+)["\']?\s*\)')
@@ -21,8 +21,25 @@ _URL_IN_CSS = re.compile(r'url\(\s*["\']?([^"\')]+)["\']?\s*\)')
 _LAZY_ATTRS = (
     "src", "data-src", "data-original", "data-lazy", "data-lazy-src",
     "data-echo", "data-url", "data-image", "data-href", "data-lazy-srcset",
-    "data-srcset", "srcset", "data",
+    "data-srcset", "srcset", "data", "data-original-src", "data-actual",
+    "data-lazy-img", "data-image-url", "data-pin", "data-src-lazy",
+    "data-cover", "data-thumb", "data-poster", "data-bg",
 )
+
+# 属于 srcset / data-srcset 的属性，需要按逗号拆分候选 URL
+_SRCSET_ATTRS = {"srcset", "data-srcset", "data-lazy-srcset"}
+
+
+def _parse_srcset(text: str) -> list[str]:
+    """拆分 srcset：逗号分隔，每项取首个 token（去掉 1x/2x/400w 等描述符）。"""
+    if not text:
+        return []
+    urls: list[str] = []
+    for part in text.split(","):
+        tokens = part.strip().split()
+        if tokens:
+            urls.append(tokens[0])
+    return urls
 
 
 def _norm(url: str) -> str:
@@ -72,12 +89,19 @@ def extract_media(soup: BeautifulSoup, base_url: str) -> dict[str, str]:
     # 图片标签：覆盖多种懒加载属性与 srcset
     for img in soup.find_all("img"):
         for attr in _LAZY_ATTRS:
-            _add_media(found, base_url, img.get(attr))
+            val = img.get(attr)
+            if attr in _SRCSET_ATTRS:
+                for u in _parse_srcset(val):
+                    _add_media(found, base_url, u)
+            else:
+                _add_media(found, base_url, val)
 
     # <picture> 内的 <source srcset>
     for source in soup.find_all("source"):
-        for attr in ("src", "srcset", "data-src", "data-srcset"):
+        for attr in ("src", "data-src", "data-srcset"):
             _add_media(found, base_url, source.get(attr))
+        for u in _parse_srcset(source.get("srcset")):
+            _add_media(found, base_url, u)
 
     # meta 开放图谱
     for meta in soup.find_all("meta"):
@@ -91,6 +115,12 @@ def extract_media(soup: BeautifulSoup, base_url: str) -> dict[str, str]:
         _add_media(found, base_url, tag.get("src"))
         if tag.get("poster"):
             _add_media(found, base_url, tag.get("poster"))
+
+    # embed / object / iframe 内嵌资源
+    for tag in soup.find_all(["embed", "object", "iframe"]):
+        _add_media(found, base_url, tag.get("src"))
+        _add_media(found, base_url, tag.get("data"))
+        _add_media(found, base_url, tag.get("href"))
 
     # a / area 直链
     for a in soup.find_all(["a", "area"]):
@@ -143,6 +173,24 @@ def _id_attribute_links(soup: BeautifulSoup, base_url: str) -> list[str]:
     return links
 
 
+_JS_LINK_RE = re.compile(r'(?:https?:)?//[^\s"\'<>\\)(]+|/[\w./?=&%#-]+')
+
+
+def _js_handler_links(soup: BeautifulSoup, base_url: str) -> list[str]:
+    """从 onclick/onload/onerror 等事件脚本属性中提取页面跳转链接。"""
+    links: list[str] = []
+    for tag in soup.find_all(True):
+        for attr in ("onclick", "onload", "onerror"):
+            val = tag.get(attr)
+            if not isinstance(val, str):
+                continue
+            for match in _JS_LINK_RE.findall(val):
+                url = _norm(urljoin(base_url, match))
+                if url.startswith("http"):
+                    links.append(url)
+    return links
+
+
 def extract_links(soup: BeautifulSoup, base_url: str) -> list[str]:
     links: list[str] = []
     for tag in soup.find_all(["a", "area", "iframe"]):
@@ -153,6 +201,7 @@ def extract_links(soup: BeautifulSoup, base_url: str) -> list[str]:
                 links.append(url)
     # onclick / 属性中拼出的详情链接
     links.extend(_id_attribute_links(soup, base_url))
+    links.extend(_js_handler_links(soup, base_url))
     return links
 
 
