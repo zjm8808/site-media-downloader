@@ -6,7 +6,7 @@ import os
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
-from . import config, scraper
+from . import config, scraper, site_state
 
 
 def _chromium_executable() -> str | None:
@@ -28,17 +28,29 @@ def _chromium_executable() -> str | None:
 
 def crawl_browser(start_url: str, max_depth: int, max_pages: int,
                   on_log=None, on_progress=None, on_media=None,
-                  should_stop=None) -> scraper.ScrapeResult:
+                  should_stop=None, state_dir: str | None = None) -> scraper.ScrapeResult:
     """用无头浏览器逐页渲染后抓取媒体链接与同域页面链接。
 
     相比 requests，能拿到 JS 渲染后 DOM 里出现的资源。
     on_progress(discovered: int) 每页解析后回调当前已发现媒体总数。
     on_media(new_media: dict[str, str], title: str) 每页新媒体即时回调，用于边抓边下。
     should_stop() 返回 True 时尽快中止抓取。
+    state_dir 非空时，已访问页面与待抓队列落盘到该目录，崩溃/重启后可断点续抓。
     """
     result = scraper.ScrapeResult()
-    visited: set[str] = set()
-    queue: list[tuple[str, int]] = [(start_url, 0)]
+    # 断点续抓：优先恢复磁盘上的已访问页面与待抓队列；无记录时从起始页新建
+    if state_dir:
+        visited, restored_queue = site_state.load_state(state_dir)
+        queue: list[tuple[str, int]] = [(u, d) for u, d in restored_queue]
+        if not queue and not visited:
+            queue = [(start_url, 0)]
+    else:
+        visited = set()
+        queue = [(start_url, 0)]
+
+    # 每处理 N 页把遍历状态落盘一次，崩溃后最多丢失最近 N 页进度
+    STATE_FLUSH = 10
+    flushed = 0
 
     def _stopped() -> bool:
         return bool(should_stop and should_stop())
@@ -52,7 +64,13 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
         if chrome_exe:
             launch_kwargs["executable_path"] = chrome_exe
         browser = p.chromium.launch(**launch_kwargs)
-        context = browser.new_context(user_agent=config.USER_AGENT)
+        context_kwargs: dict = {"user_agent": config.USER_AGENT}
+        # 出站代理：读取 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 环境变量，被墙/不可达站点可经代理访问
+        proxy_url = (os.environ.get("HTTP_PROXY") or os.environ.get("HTTPS_PROXY")
+                     or os.environ.get("ALL_PROXY") or "")
+        if proxy_url:
+            context_kwargs["proxy"] = {"server": proxy_url}
+        context = browser.new_context(**context_kwargs)
         page = context.new_page()
 
         try:
@@ -105,10 +123,24 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
                         on_log(f"已抓取页面 {len(visited)} 个，发现媒体 {len(result.media)} 个")
                     if on_progress:
                         on_progress(len(result.media))
+
+                    if state_dir:
+                        flushed += 1
+                        if flushed >= STATE_FLUSH:
+                            site_state.save_state(state_dir, visited, queue)
+                            flushed = 0
                 except Exception as exc:  # noqa: BLE001
                     result.errors.append(f"{type(exc).__name__}: {url}")
         finally:
             context.close()
             browser.close()
+
+    # 队列耗尽视为整站遍历完成，清空待抓队列；visited 保留。
+    # 手动停止 / 到页数上限 / 异常退出时队列与 visited 都保留，供下次断点续抓。
+    if state_dir:
+        if not queue:
+            site_state.clear_queue(state_dir)
+        else:
+            site_state.save_state(state_dir, visited, queue)
 
     return result
