@@ -1,9 +1,29 @@
 from __future__ import annotations
 
+import glob
+import os
+
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
 from . import config, scraper
+
+
+def _chromium_executable() -> str | None:
+    """定位便携目录里的完整 Chromium chrome.exe。
+
+    便携包通过 PLAYWRIGHT_BROWSERS_PATH 指向包内 browsers 目录，
+    该目录只带完整 chromium（不含 headless_shell），需要显式指定 executable_path；
+    定位不到时返回 None，交给 Playwright 使用其默认浏览器（Docker 镜像内齐全）。
+    """
+    base = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if not base:
+        return None
+    for d in sorted(glob.glob(os.path.join(base, "chromium-*"))):
+        exe = os.path.join(d, "chrome-win", "chrome.exe")
+        if os.path.isfile(exe):
+            return exe
+    return None
 
 
 def crawl_browser(start_url: str, max_depth: int, max_pages: int,
@@ -24,10 +44,14 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
         return bool(should_stop and should_stop())
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(
+        launch_kwargs = dict(
             headless=True,
             args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"],
         )
+        chrome_exe = _chromium_executable()
+        if chrome_exe:
+            launch_kwargs["executable_path"] = chrome_exe
+        browser = p.chromium.launch(**launch_kwargs)
         context = browser.new_context(user_agent=config.USER_AGENT)
         page = context.new_page()
 
