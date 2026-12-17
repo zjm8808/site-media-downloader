@@ -196,7 +196,8 @@ def download_one(url: str, dest_dir: str, index: int,
                  exclude_exts: list[str] | None = None,
                  name_prefix: str = "", name_template: str = "original",
                  index_start: int = 1,
-                 overwrite: bool = False, referer: str | None = None) -> None:
+                 overwrite: bool = False, referer: str | None = None,
+                 proxy: str = "") -> None:
     """下载单个媒体文件；不满足尺寸/大小/类型阈值则丢弃并回调 filtered。
 
     on_item(url, path, size, status, error, width, height, title)
@@ -221,6 +222,9 @@ def download_one(url: str, dest_dir: str, index: int,
     # 每个下载任务使用独立会话：requests.Session 非线程安全，
     # 多线程共享同一连接池会引发连接竞争 / 响应错乱 / 空体。
     session = requests.Session()
+    if proxy:
+        # 任务级代理优先；未填则会话默认读 HTTP_PROXY/HTTPS_PROXY 环境变量
+        session.proxies = {"http": proxy, "https": proxy}
     resp = None
     try:
         resp, fatal = _fetch_with_retry(session, url, headers)
