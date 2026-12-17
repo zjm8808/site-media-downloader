@@ -1,6 +1,6 @@
 # Site Media Downloader（站点媒体批量下载器）
 
-当前版本：**v1.7.3**
+当前版本：**v1.8.0**
 
 一个可在群晖 Docker 中运行的轻量 Web 服务：输入站点首页，无头浏览器自动递归抓取**同域**页面中的图片、视频直链，并并发批量下载到群晖挂载目录，网页内可预览、可打包 ZIP 下载。
 
@@ -87,6 +87,9 @@ site-media-downloader/
 | `POST` | `/api/auth` | 登录：`password`，成功返回会话 `token` |
 | `POST` | `/api/change-password` | 登录态修改密码：`old_password`、`new_password`、`confirm`；改密后清空所有会话需重新登录 |
 | `POST` | `/api/tasks` | 创建下载任务，JSON：`url`、`max_depth`、`max_pages`、`concurrency`、`types`、`min_width`、`min_height`、`min_image_kb`、`min_video_mb`、`max_image_kb`、`max_video_mb`、`exclude_exts`、`include_keywords`、`exclude_keywords`、`name_prefix`、`name_template`、`index_start`、`mode`（`incremental` 仅增量跳过已存在 / `overwrite` 全部重下覆盖，默认 `incremental`） |
+| `GET` | `/api/batch` | 当前批次状态：`active`、`total`、`cursor`、`current_task_id`、`current_url`、`entries`、聚合计数；无运行批次返回 `{"active":false}` |
+| `POST` | `/api/batch` | 创建持久化批次，JSON：`urls`（站点 URL 列表）、`settings`（同任务字段）；后端串行调度，关闭网页 / 重启容器后自动续跑；已有运行批次返回 409 |
+| `POST` | `/api/batch/stop` | 停止整批：中止当前任务，剩余待跑站点不再排队；已下载文件保留 |
 | `GET` | `/api/tasks` | 任务列表（摘要） |
 | `GET` | `/api/tasks/{id}` | 任务详情（进度、日志、文件列表） |
 | `GET` | `/api/tasks/{id}/zip` | 将任务下载结果打包 ZIP |
@@ -116,6 +119,7 @@ DOWNLOAD_DIR=./downloads uvicorn app.main:app --reload --port 8090
 
 | 版本 | 说明 |
 | --- | --- |
+| v1.8.0 | 批量队列下沉后端并持久化，关闭网页 / 重启容器后整批自动续跑：① 多站点批次由后端串行调度，不再依赖浏览器页面，关掉标签页或整个浏览器当前站点照常下载、后续站点照常排队；② 批次清单落盘到下载卷 `.batch_queue.json`，容器重启后自动恢复未完成条目，上次中断站点按 `.pending.json` 增量清单补传；③ 新增 `/api/batch` 状态接口与整批停止接口，前端改为查询后端批次进度；④ 同一时刻只允许一个运行批次，重复提交返回 409；单任务失败不阻断整批，自动进入下一个 |
 | v1.7.3 | 前端批量与历史优化：① 高级选项内新增多站点批量下载（一行一个网址、自动去重计数、可清空），前端串行逐个提交、跑完一个再下一个，避免多爬虫线程同时抢网络/内存；② 历史记录每条新增「重下」按钮，回填网址并以增量模式重新抓取；③ 「历史下载站点」整块并入「下载方式」分组（可折叠，默认收起），减少主界面卡片；④ 批量中途点停止即中止整批，不再排队后续站点 |
 | v1.7.2 | 页面回显修复：① 新开/刷新页面后若无运行中任务，自动回显最近一条任务的结果视图（完成/失败/已停止），容器重启内存清空时回退持久化历史第一条；② 任务明细对 logs/errors/items 缺失字段兜底，历史摘要回显不再报错 |
 | v1.7.1 | ① 跨子域识别：同主域 www/img/list 兄弟子域互相递归；② 关键词搜索：非网址输入自动拼 Bing 图片结果页；③ 待下载直链持久化 `.pending.json`，崩溃/网页域中断后续传已解析直链、失败项保留；④ 出站代理支持（读取 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY）；⑤ 内置看图器（大图弹窗、左右切换、视频可播放）；⑥ 前端高级选项折叠、历史按域名去重 |
