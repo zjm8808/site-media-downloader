@@ -102,7 +102,7 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.7.3</span></h1>
+  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.8.0</span></h1>
   <p class="tip">输入站点首页，无头浏览器自动递归抓取同域页面中的图片 / 视频；保存目录为
     <code>站点域名/页面标题/</code>。可设置图片最小宽高、最小大小和视频最小大小进行过滤。
     请仅下载你有权获取的资源，并遵守站点版权与 robots 规则。</p>
@@ -323,11 +323,7 @@ let currentTaskId = null;
 let token = localStorage.getItem(TOKEN_KEY) || "";
 let gallery = [];   // 当前任务可预览媒体 [{rel,name,type}]
 let lbIndex = 0;
-let batchQueue = [];      // 批量站点 URL 队列
-let batchCursor = 0;      // 当前队列下标
-let batchSettings = null; // 复用的抓取/过滤/命名设置
-let batchMode = false;    // 是否处于批量串行下载中
-let batchAborted = false; // 批量是否被手动中止（停止后不再排队下一个）
+let batchState = null;  // 后端当前批次状态（/api/batch），关闭网页 / 重启后由后端续跑
 
 function authHeaders() {
   return token ? { "Authorization": "Bearer " + token } : {};
@@ -387,10 +383,19 @@ async function init() {
 }
 
 async function restoreRunningTask() {
-  // 刷新页面后：先恢复正在运行的任务视图与轮询（后端下载线程不受页面刷新影响）；
-  // 若无运行中任务，则回显最近一条任务的结果（完成/失败/已停止），不再轮询；
-  // 容器重启、内存任务已清空时，再从持久化历史回退第一条摘要。
+  // 刷新 / 重开页面后：先恢复后端仍在运行的批次与任务视图（后端线程不受页面影响，
+  // 关网页、甚至重启容器后批次都会自动续跑）；无运行批次则回显最近一条结果；
+  // 内存任务已清空时，再从持久化历史回退第一条摘要。
   try {
+    const bResp = await apiFetch("/api/batch");
+    const b = await bResp.json();
+    if (b.active) {
+      batchState = b;
+      $("task-card").classList.remove("hidden");
+      poll();
+      pollTimer = setInterval(poll, 1500);
+      return;
+    }
     const resp = await apiFetch("/api/tasks");
     const tasks = await resp.json();
     const running = tasks.find(t => ["pending", "scraping", "downloading"].includes(t.status));
@@ -527,49 +532,35 @@ async function submitTask(e) {
   const urls = parseBatchUrls();
   if (single && !urls.includes(single)) urls.unshift(single);
   if (!urls.length) { alert("请输入站点网址，或在高级选项的多站点批量列表中填写"); return; }
-  batchSettings = collectSettings();
-  batchQueue = urls;
-  batchCursor = 0;
-  batchMode = urls.length > 1;
-  batchAborted = false;
+  const settings = collectSettings();
   $("start-btn").disabled = true;
-  await submitNext();
-}
-
-async function submitNext() {
-  if (batchCursor >= batchQueue.length) { finishBatch(); return; }
-  const url = batchQueue[batchCursor];
-  const body = Object.assign({}, batchSettings, { url });
   try {
-    const resp = await apiFetch("/api/tasks", {
+    const resp = await apiFetch("/api/batch", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
+      body: JSON.stringify({ urls, settings })
     });
     const data = await resp.json();
     if (!resp.ok) {
-      alert(`「${url}」创建失败：${data.error || "未知错误"}，跳过继续下一个`);
-      batchCursor++;
-      setTimeout(submitNext, 300);
+      alert(data.error || "创建批次失败");
+      $("start-btn").disabled = false;
       return;
     }
-    currentTaskId = data.id;
+    batchState = data;
     $("task-card").classList.remove("hidden");
-    updateBatchBadge();
     poll();
     pollTimer = setInterval(poll, 1500);
   } catch (e) {
     if (e.message === "unauthorized") return;
-    alert(`「${url}」提交失败：${e.message}，跳过继续下一个`);
-    batchCursor++;
-    setTimeout(submitNext, 300);
+    alert("提交失败：" + e.message);
+    $("start-btn").disabled = false;
   }
 }
 
 function updateBatchBadge() {
   const badge = $("batch-badge");
-  if (batchMode && batchQueue.length > 1) {
+  if (batchState && batchState.active && batchState.total > 1) {
     badge.hidden = false;
-    badge.textContent = `批量 ${batchCursor + 1}/${batchQueue.length}`;
+    badge.textContent = `批量 ${batchState.cursor}/${batchState.total}`;
   } else {
     badge.hidden = true;
     badge.textContent = "";
@@ -577,30 +568,36 @@ function updateBatchBadge() {
 }
 
 function finishBatch() {
-  batchMode = false;
-  batchQueue = [];
-  batchCursor = 0;
-  batchAborted = false;
+  batchState = null;
   $("start-btn").disabled = false;
   loadHistory();
 }
 
 async function poll() {
-  if (!currentTaskId) return;
-  const resp = await apiFetch(`/api/tasks/${currentTaskId}`);
-  const t = await resp.json();
-  render(t);
-  if (["done", "error", "stopped"].includes(t.status)) {
+  // 先取后端批次状态（串行调度、关网页/重启后续跑都在后端完成），再回显当前站点任务明细
+  let t = null;
+  try {
+    const bResp = await apiFetch("/api/batch");
+    batchState = await bResp.json();
+    updateBatchBadge();
+    const cid = batchState.current_task_id;
+    if (cid) {
+      currentTaskId = cid;
+      const tResp = await apiFetch(`/api/tasks/${cid}`);
+      if (tResp.ok) t = await tResp.json();
+    }
+  } catch (e) { if (e.message === "unauthorized") return; }
+  if (t) render(t);
+  if (batchState && !batchState.active) {
+    // 整批结束（完成 / 已停止）
     clearInterval(pollTimer);
     $("stop-btn").disabled = true;
-    $("zip-btn").disabled = t.ok === 0;
-    if (batchMode && !batchAborted && batchCursor < batchQueue.length - 1) {
-      // 批量串行：当前站点结束，排队下一个
-      batchCursor++;
-      setTimeout(submitNext, 800);
-    } else {
-      finishBatch();
-    }
+    $("zip-btn").disabled = !(t && t.ok > 0);
+    finishBatch();
+  } else if (t && ["done", "error", "stopped"].includes(t.status)) {
+    // 当前站点刚结束，后端会自动起下一个；短暂等待后继续轮询
+    $("stop-btn").disabled = true;
+    setTimeout(poll, 800);
   }
 }
 
@@ -712,18 +709,18 @@ $("zip-btn").addEventListener("click", () => {
 });
 
 async function stopTask() {
-  if (!currentTaskId) return;
-  if (!confirm("确定停止当前任务吗？已下载的文件会保留，未抓取/未下载的资源将中止。")) return;
+  if (!currentTaskId && !(batchState && batchState.active)) return;
+  if (!confirm("确定停止整批任务吗？已下载的文件会保留，未抓取/未下载的资源将中止，后续站点不再排队。")) return;
   $("stop-btn").disabled = true;
-  batchAborted = true;
   try {
-    const resp = await apiFetch(`/api/tasks/${currentTaskId}/stop`, { method: "POST" });
+    const resp = await apiFetch("/api/batch/stop", { method: "POST" });
     if (!resp.ok) {
       const d = await resp.json().catch(() => ({}));
       alert(d.error || "停止失败");
       $("stop-btn").disabled = false;
       return;
     }
+    poll();
   } catch (e) { if (e.message !== "unauthorized") alert("停止失败：" + e); }
 }
 
