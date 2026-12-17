@@ -1,2 +1,0 @@
-line1: key="value" colon:a'b c\d
-line2
