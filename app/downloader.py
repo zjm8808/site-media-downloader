@@ -99,7 +99,9 @@ def safe_folder(title: str, url: str) -> str:
     return name[:60]
 
 
-def _safe_name(url: str, index: int, content_type: str | None) -> str:
+def _safe_name(url: str, index: int, content_type: str | None, *,
+               title: str = "", name_prefix: str = "",
+               name_template: str = "original", index_start: int = 1) -> str:
     path = urlparse(url).path
     base = os.path.basename(path) or "file"
     base = _INVALID_CHARS.sub("_", base)
@@ -110,7 +112,16 @@ def _safe_name(url: str, index: int, content_type: str | None) -> str:
     if not ext and content_type:
         ext = mimetypes.guess_extension(content_type.split(";")[0].strip()) or ""
     host = _SAFE_HOST.sub("_", urlparse(url).netloc)[:40]
-    return f"{index:05d}_{host}_{stem}{ext}"
+    seq = index + index_start - 1
+
+    prefix = _INVALID_CHARS.sub("_", name_prefix or "").strip(" ._")
+    title_part = _INVALID_CHARS.sub("_", (title or "").strip()).strip(" ._")[:40]
+
+    if name_template == "title" and title_part:
+        return f"{seq:05d}_{title_part}_{stem}{ext}"
+    if name_template == "prefix" and prefix:
+        return f"{prefix}_{seq:05d}_{stem}{ext}"
+    return f"{seq:05d}_{host}_{stem}{ext}"
 
 
 # 连接类偶发错误：握手被重置、断流、超时、TLS 异常，可重试
@@ -167,13 +178,26 @@ def _fetch_with_retry(session: requests.Session, url: str,
     return None, "下载失败"  # pragma: no cover
 
 
+def _ext_of(url: str, content_type: str | None) -> str:
+    path = urlparse(url).path
+    ext = os.path.splitext(path)[1].lower().lstrip(".")
+    if not ext and content_type:
+        guess = mimetypes.guess_extension(content_type.split(";")[0].strip()) or ""
+        ext = guess.lower().lstrip(".")
+    return ext
+
+
 def download_one(url: str, dest_dir: str, index: int,
                  session: requests.Session, on_item, *,
                  domain: str, title: str, mtype: str,
                  min_width: int = 0, min_height: int = 0,
                  min_image_bytes: int = 0, min_video_bytes: int = 0,
+                 max_image_bytes: int = 0, max_video_bytes: int = 0,
+                 exclude_exts: list[str] | None = None,
+                 name_prefix: str = "", name_template: str = "original",
+                 index_start: int = 1,
                  overwrite: bool = False, referer: str | None = None) -> None:
-    """下载单个媒体文件；不满足尺寸/大小阈值则丢弃并回调 filtered。
+    """下载单个媒体文件；不满足尺寸/大小/类型阈值则丢弃并回调 filtered。
 
     on_item(url, path, size, status, error, width, height, title)
     """
@@ -181,6 +205,12 @@ def download_one(url: str, dest_dir: str, index: int,
     host_dir = os.path.join(dest_dir, domain, folder)
     # Referer 优先用来源页面地址；缺失时回退资源直链本身，兼容校验域名的防盗链站点
     headers = {"User-Agent": config.USER_AGENT, "Referer": referer or url}
+
+    exclude = {e.lower().lstrip(".") for e in (exclude_exts or [])}
+    url_ext = _ext_of(url, None)
+    if url_ext and url_ext in exclude:
+        on_item(url, None, 0, "filtered", f"排除类型 .{url_ext}", None, None, title)
+        return
 
     # 增量模式：先按本站已下载清单比对，已下载过的直接跳过，不重复请求
     if not overwrite and is_downloaded(domain, url):
@@ -206,7 +236,16 @@ def download_one(url: str, dest_dir: str, index: int,
                     None, None, title)
             return
 
-        name = _safe_name(url, index, content_type)
+        resp_ext = _ext_of(url, content_type)
+        if resp_ext and resp_ext in exclude:
+            resp.close()
+            on_item(url, None, 0, "filtered", f"排除类型 .{resp_ext}",
+                    None, None, title)
+            return
+
+        name = _safe_name(url, index, content_type, title=title,
+                          name_prefix=name_prefix, name_template=name_template,
+                          index_start=index_start)
         path = os.path.join(host_dir, name)
 
         if os.path.exists(path) and os.path.getsize(path) > 0 and not overwrite:
@@ -217,11 +256,17 @@ def download_one(url: str, dest_dir: str, index: int,
         # 先用 Content-Length 做大小预过滤（若响应头提供）
         declared = resp.headers.get("Content-Length")
         size_limit = min_image_bytes if mtype == "image" else min_video_bytes
-        if declared and size_limit > 0:
+        size_max = max_image_bytes if mtype == "image" else max_video_bytes
+        if declared:
             try:
-                if int(declared) < size_limit:
-                    on_item(url, None, int(declared), "filtered",
-                            f"小于最小文件大小", None, None, title)
+                dlen = int(declared)
+                if size_limit > 0 and dlen < size_limit:
+                    on_item(url, None, dlen, "filtered",
+                            "小于最小文件大小", None, None, title)
+                    return
+                if size_max > 0 and dlen > size_max:
+                    on_item(url, None, dlen, "filtered",
+                            "超过最大文件大小", None, None, title)
                     return
             except ValueError:
                 pass
@@ -242,11 +287,17 @@ def download_one(url: str, dest_dir: str, index: int,
             on_item(url, None, 0, "error", "响应为空（0 字节）", None, None, title)
             return
 
-        # 文件大小过滤
+        # 文件大小过滤（下限 / 上限）
         if size_limit > 0 and total < size_limit:
             os.remove(path)
             _cleanup_empty_dirs(host_dir)
             on_item(url, None, total, "filtered", "小于最小文件大小",
+                    None, None, title)
+            return
+        if size_max > 0 and total > size_max:
+            os.remove(path)
+            _cleanup_empty_dirs(host_dir)
+            on_item(url, None, total, "filtered", "超过最大文件大小",
                     None, None, title)
             return
 
