@@ -1,12 +1,31 @@
 import os
 
-APP_VERSION = "1.6.5"
+APP_VERSION = "1.6.6"
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/data/downloads")
 
 DEFAULT_MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "3"))
 DEFAULT_MAX_PAGES = int(os.environ.get("MAX_PAGES", "200"))
 DEFAULT_CONCURRENCY = int(os.environ.get("CONCURRENCY", "4"))
 REQUEST_TIMEOUT = int(os.environ.get("REQUEST_TIMEOUT", "15"))
+
+# 下载失败重试：连接重置 / 超时 / 5xx / 429 时限流重试次数与退避基数（秒）
+RETRY_TIMES = int(os.environ.get("RETRY_TIMES", "2"))
+RETRY_BACKOFF = float(os.environ.get("RETRY_BACKOFF", "0.6"))
+
+# 明显的广告 / 统计 / 追踪外链域名（命中即不纳入下载），避免死链与被墙域名计入失败
+BLOCKED_HOSTS = {
+    "google-analytics.com", "www.google-analytics.com", "googletagmanager.com",
+    "doubleclick.net", "adservice.google.com", "adservice.google", "cnzz.com",
+    "hm.baidu.com", "alimama.com", "tanx.com", "adsafeprotected.com",
+    "imasdk.googleapis.com", "sda1.dev", "8de2g67d.com", "px.ads",
+    "stats.wp.com", "pixel.wp.com", "connect.facebook.net",
+}
+
+# 路径关键词命中视为广告位资源
+BLOCKED_PATH_KEYWORDS = (
+    "/ads/", "/ad/", "/banner", "/advert", "taojianghu_pic_upload",
+    "/track", "/statistics", "/analytics", "guanggao",
+)
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
