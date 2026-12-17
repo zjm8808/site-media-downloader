@@ -98,11 +98,15 @@
     .lb-cap { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
               color: #e2e8f0; font-size: 13px; max-width: 80vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     img.thumb { cursor: zoom-in; }
+    .pager { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+    .pager button { padding: 6px 12px; font-size: 13px; }
+    .pager .grow { flex: 1; }
+    .page-size-select { width: auto !important; padding: 6px 10px; font-size: 13px; }
   </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.8.0</span></h1>
+  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.8.1</span></h1>
   <p class="tip">输入站点首页，无头浏览器自动递归抓取同域页面中的图片 / 视频；保存目录为
     <code>站点域名/页面标题/</code>。可设置图片最小宽高、最小大小和视频最小大小进行过滤。
     请仅下载你有权获取的资源，并遵守站点版权与 robots 规则。</p>
@@ -269,12 +273,34 @@
         <div class="stat err-text"><span>失败</span><b id="stat-fail">0</b></div>
       </div>
       <pre class="log" id="logs"></pre>
-      <table>
-        <thead>
-          <tr><th>预览</th><th>文件 / 文件夹</th><th>尺寸</th><th>大小</th><th>状态</th><th>来源</th></tr>
-        </thead>
-        <tbody id="file-list"></tbody>
-      </table>
+      <div class="group" id="file-card" style="margin-top:18px;">
+        <div class="toolbar history-toggle" id="file-toggle">
+          <b>文件明细</b><span class="arrow">▾</span>
+          <span class="muted" id="file-count"></span>
+          <span class="grow"></span>
+          <label class="muted" style="font-size:12px;">每页</label>
+          <select id="page-size" class="page-size-select">
+            <option value="20">20 条</option>
+            <option value="50">50 条</option>
+            <option value="100">100 条</option>
+            <option value="0">全部</option>
+          </select>
+        </div>
+        <div id="file-body" class="hidden">
+          <table>
+            <thead>
+              <tr><th>预览</th><th>文件 / 文件夹</th><th>尺寸</th><th>大小</th><th>状态</th><th>来源</th></tr>
+            </thead>
+            <tbody id="file-list"></tbody>
+          </table>
+          <div class="pager">
+            <button type="button" class="secondary" id="page-prev">上一页</button>
+            <span class="muted" id="page-info"></span>
+            <span class="grow"></span>
+            <button type="button" class="secondary" id="page-next">下一页</button>
+          </div>
+        </div>
+      </div>
     </div>
 
   </div>
@@ -324,6 +350,9 @@ let token = localStorage.getItem(TOKEN_KEY) || "";
 let gallery = [];   // 当前任务可预览媒体 [{rel,name,type}]
 let lbIndex = 0;
 let batchState = null;  // 后端当前批次状态（/api/batch），关闭网页 / 重启后由后端续跑
+let allItems = [];      // 当前任务全部条目（分页基于这份清单，看图器仍走全集）
+let page = 1;
+let pageSize = +(localStorage.getItem("smd_page_size") || 20);
 
 function authHeaders() {
   return token ? { "Authorization": "Bearer " + token } : {};
@@ -616,32 +645,58 @@ function render(t) {
   $("stat-fail").textContent = t.failed;
   $("logs").textContent = [...(t.logs || []), ...(t.errors || [])].join("\n");
 
+  const newItems = t.items || [];
+  const same = newItems.length === allItems.length &&
+    (!newItems.length || newItems[0].rel === (allItems[0] && allItems[0].rel));
+  allItems = newItems;
+  if (!same) page = 1;
+  gallery = [];
+  allItems.forEach(it => {
+    it._gIdx = null;
+    if (it.rel) {
+      const name = it.rel.split("/").pop();
+      const isImg = /\.(jpe?g|png|gif|webp|bmp|svg|avif|ico)$/i.test(it.rel);
+      const isVid = /\.(mp4|webm|mov|mkv|avi|m4v|ts|flv)$/i.test(it.rel);
+      if (isImg || isVid) {
+        it._gIdx = gallery.length;
+        gallery.push({ rel: it.rel, name, type: isImg ? "image" : "video" });
+      }
+    }
+  });
+  renderPage();
+}
+
+function renderPage() {
+  const total = allItems.length;
+  const size = pageSize > 0 ? pageSize : total;
+  const totalPages = Math.max(1, Math.ceil(total / size));
+  if (page > totalPages) page = totalPages;
+  const start = (page - 1) * size;
+  const slice = allItems.slice(start, start + size);
+
   const tbody = $("file-list");
   tbody.innerHTML = "";
-  gallery = [];
-  (t.items || []).forEach(it => {
+  slice.forEach(it => {
     const tr = document.createElement("tr");
     let preview = "-";
     let name = it.rel ? it.rel.split("/").pop() : "(失败)";
     if (it.rel) {
       const fUrl = fileUrl(it.rel);
-      const isImg = /\.(jpe?g|png|gif|webp|bmp|svg|avif|ico)$/i.test(it.rel);
-      const isVid = /\.(mp4|webm|mov|mkv|avi|m4v|ts|flv)$/i.test(it.rel);
-      let gIdx = -1;
-      if (isImg || isVid) {
-        gIdx = gallery.length;
-        gallery.push({ rel: it.rel, name, type: isImg ? "image" : "video" });
+      const g = it._gIdx != null ? gallery[it._gIdx] : null;
+      if (g) {
+        preview = g.type === "image"
+          ? `<img class="thumb" src="${fUrl}" loading="lazy" data-g="${it._gIdx}">`
+          : `<video class="thumb" src="${fUrl}" controls preload="none" data-g="${it._gIdx}"></video>`;
+      } else {
+        preview = `<a href="${fUrl}" target="_blank">打开</a>`;
       }
-      if (isImg) preview = `<img class="thumb" src="${fUrl}" loading="lazy" data-g="${gIdx}">`;
-      else if (isVid) preview = `<video class="thumb" src="${fUrl}" controls preload="none" data-g="${gIdx}"></video>`;
-      else preview = `<a href="${fUrl}" target="_blank">打开</a>`;
       name = `<a href="${fUrl}" target="_blank">${name}</a>`;
     }
     const folder = it.title ? `<div class="muted">📁 ${it.title}</div>` : "";
-    const size = (it.width && it.height) ? `${it.width}x${it.height}` : "-";
+    const sizeTxt = (it.width && it.height) ? `${it.width}x${it.height}` : "-";
     const statusText = { ok: "成功", skip: "跳过", filtered: "已过滤", error: "失败" }[it.status] || it.status;
     const err = it.error ? `<div class="err-text">${it.error}</div>` : "";
-    tr.innerHTML = `<td>${preview}</td><td>${name}${folder}</td><td>${size}</td>
+    tr.innerHTML = `<td>${preview}</td><td>${name}${folder}</td><td>${sizeTxt}</td>
       <td>${fmtSize(it.size)}</td>
       <td class="${it.status === 'error' ? 'err-text' : ''}">${statusText}${err}</td>
       <td class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${it.url}</td>`;
@@ -653,6 +708,11 @@ function render(t) {
       openLightbox(+el.dataset.g);
     });
   });
+
+  $("file-count").textContent = total ? `共 ${total} 条` : "";
+  $("page-info").textContent = total ? `第 ${page}/${totalPages} 页` : "";
+  $("page-prev").disabled = page <= 1;
+  $("page-next").disabled = page >= totalPages;
 }
 
 function openLightbox(i) {
@@ -811,6 +871,28 @@ $("adv-toggle").addEventListener("click", () => {
   const adv = $("advanced");
   const open = adv.classList.toggle("hidden") === false;
   $("adv-toggle").classList.toggle("open", open);
+});
+
+// 文件明细折叠 / 分页
+$("page-size").value = String(pageSize);
+$("file-toggle").addEventListener("click", (e) => {
+  if (e.target.closest("select")) return;
+  const body = $("file-body");
+  const open = body.classList.toggle("hidden") === false;
+  $("file-toggle").classList.toggle("open", open);
+});
+$("page-size").addEventListener("change", () => {
+  pageSize = +$("page-size").value;
+  localStorage.setItem("smd_page_size", String(pageSize));
+  page = 1;
+  renderPage();
+});
+$("page-prev").addEventListener("click", () => { if (page > 1) { page--; renderPage(); } });
+$("page-next").addEventListener("click", () => {
+  const total = allItems.length;
+  const size = pageSize > 0 ? pageSize : total;
+  const totalPages = Math.max(1, Math.ceil(total / size));
+  if (page < totalPages) { page++; renderPage(); }
 });
 
 function updateBatchCount() {
