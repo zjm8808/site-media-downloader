@@ -231,6 +231,22 @@
           </div>
         </div>
 
+        <div class="group" id="history-card">
+          <div class="toolbar history-toggle" id="history-toggle">
+            <b>历史下载站点</b><span class="arrow">▾</span>
+            <span class="grow"></span>
+            <button type="button" class="secondary" id="refresh-history">刷新</button>
+          </div>
+          <div id="history-body" class="hidden">
+            <table>
+              <thead>
+                <tr><th>完成时间</th><th>站点</th><th>总数</th><th>成功</th><th>跳过</th><th>已过滤</th><th>失败</th><th>状态</th><th>操作</th></tr>
+              </thead>
+              <tbody id="history-list"></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="row" style="margin-top:18px;">
           <button type="submit" id="start-btn">开始抓取并下载</button>
           <button type="button" class="secondary" id="stop-btn" disabled>停止任务</button>
@@ -261,21 +277,6 @@
       </table>
     </div>
 
-    <div class="card" id="history-card">
-      <div class="toolbar history-toggle" id="history-toggle">
-        <b>历史下载站点</b><span class="arrow">▾</span>
-        <span class="grow"></span>
-        <button type="button" class="secondary" id="refresh-history">刷新</button>
-      </div>
-      <div id="history-body" class="hidden">
-        <table>
-          <thead>
-            <tr><th>完成时间</th><th>站点</th><th>总数</th><th>成功</th><th>跳过</th><th>已过滤</th><th>失败</th><th>状态</th><th>操作</th></tr>
-          </thead>
-          <tbody id="history-list"></tbody>
-        </table>
-      </div>
-    </div>
   </div>
 </div>
 
