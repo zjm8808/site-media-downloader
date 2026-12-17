@@ -123,6 +123,7 @@ def _record_history(task: dict) -> None:
     items = [
         {"url": it["url"], "rel": it["rel"], "title": it.get("title"),
          "size": it.get("size"), "status": it.get("status"),
+         "error": it.get("error"),
          "width": it.get("width"), "height": it.get("height")}
         for it in task["items"]
     ]
@@ -205,7 +206,6 @@ def _run_task(task_id: str) -> None:
         task["dest_dir"] = dest_dir
         domain = urlparse(task["url"]).netloc
 
-        session = requests.Session()
         pool = ThreadPoolExecutor(max_workers=task["concurrency"])
         futures: list = []
         counter = {"i": 0}
@@ -234,7 +234,7 @@ def _run_task(task_id: str) -> None:
                 else:
                     task["failed"] += 1
 
-        def on_media(page_media: dict[str, str], title: str) -> None:
+        def on_media(page_media: dict[str, str], title: str, page_url: str) -> None:
             # 每解析完一页，把该页新媒体直接提交下载线程池，边抓边下
             for media_url, mtype in page_media.items():
                 if mtype not in task["types"]:
@@ -246,12 +246,13 @@ def _run_task(task_id: str) -> None:
                     idx = counter["i"]
                 futures.append(pool.submit(
                     downloader.download_one,
-                    media_url, dest_dir, idx, session, on_item,
+                    media_url, dest_dir, idx, None, on_item,
                     domain=domain, title=title, mtype=mtype,
                     min_width=task["min_width"], min_height=task["min_height"],
                     min_image_bytes=task["min_image_bytes"],
                     min_video_bytes=task["min_video_bytes"],
                     overwrite=task["overwrite"],
+                    referer=page_url,
                 ))
 
         result = browser_crawler.crawl_browser(
@@ -364,7 +365,7 @@ def create_task(body: TaskCreate):
         return JSONResponse({"error": "URL 必须以 http:// 或 https:// 开头"}, status_code=400)
     task = _new_task(body.url, body)
     tasks[task["id"]] = task
-    threading.Thread(target=_run_task, args=(task["id"],), daemon=True).start()
+    threading.Thread(target=_run_task, args=(task["id",]), daemon=True).start()
     return {"id": task["id"]}
 
 
