@@ -15,3 +15,7 @@ services:
       - MAX_PAGES=200        # 最多抓取页面数，防止整站过大
       - CONCURRENCY=4        # 下载并发数
       - REQUEST_TIMEOUT=15    # 单请求超时（秒）
+      # 出站代理：站点网页域被黑洞/不可达时，取消注释并填代理地址，浏览器抓取与媒体下载统一走代理；留空直连
+      # - HTTP_PROXY=http://192.168.31.1:7890
+      # - HTTPS_PROXY=http://192.168.31.1:7890
+      # - NO_PROXY=127.0.0.1,localhost
