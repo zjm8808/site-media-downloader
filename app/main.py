@@ -208,6 +208,8 @@ class TaskCreate(BaseModel):
     index_start: int = 1         # 序号起始值
     # incremental=仅下载更新（跳过已存在）；overwrite=全部重下（覆盖已有）
     mode: str = "incremental"
+    # 任务级出站代理（http://host:port 或 socks5://host:port）；空串直连，其次读环境变量
+    proxy: str = ""
 
 
 def _new_task(url: str, body: TaskCreate) -> dict:
@@ -234,6 +236,7 @@ def _new_task(url: str, body: TaskCreate) -> dict:
         "name_prefix": (body.name_prefix or "").strip(),
         "name_template": body.name_template or "original",
         "index_start": max(1, body.index_start or 1),
+        "proxy": config.normalize_proxy(body.proxy),
         "logs": [],
         "items": [],
         "errors": [],
@@ -253,6 +256,7 @@ def _new_task(url: str, body: TaskCreate) -> dict:
 
 def _make_batch(urls: list[str], body: TaskCreate) -> dict:
     """把去重、规范化后的站点清单组织成一个持久化批次。"""
+    body.proxy = config.normalize_proxy(body.proxy)
     entries: list[dict] = []
     seen: set[str] = set()
     for raw in urls:
@@ -456,6 +460,7 @@ def _run_task(task_id: str) -> None:
                 index_start=task["index_start"],
                 overwrite=task["overwrite"],
                 referer=referer,
+                proxy=task.get("proxy", ""),
             ))
 
         def on_media(page_media: dict[str, str], title: str, page_url: str) -> None:
@@ -493,6 +498,7 @@ def _run_task(task_id: str) -> None:
             on_media=on_media,
             should_stop=lambda: task["stop"],
             state_dir=state_dir,
+            proxy=task.get("proxy", ""),
         )
         task["pages"] = result.pages
         task["errors"] = result.errors
