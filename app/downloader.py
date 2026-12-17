@@ -6,6 +6,7 @@ import mimetypes
 import os
 import re
 import threading
+import time
 from urllib.parse import urlparse
 
 import requests
@@ -112,19 +113,74 @@ def _safe_name(url: str, index: int, content_type: str | None) -> str:
     return f"{index:05d}_{host}_{stem}{ext}"
 
 
+# 连接类偶发错误：握手被重置、断流、超时、TLS 异常，可重试
+_RETRYABLE_NET = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.SSLError,
+    requests.exceptions.ProxyError,
+)
+
+# 响应被识别为网页 / 文本（而非媒体）的 Content-Type
+_NON_MEDIA_CT = ("text/html", "application/xhtml+xml", "text/plain")
+
+
+def _fetch_with_retry(session: requests.Session, url: str,
+                      headers: dict) -> tuple[requests.Response, str | None]:
+    """带有限重试的流式 GET。
+
+    返回 (resp, fatal_error)：fatal_error 为 None 表示可继续处理；
+    非空表示不可恢复失败原因（resp 仍需调用方 close）。
+    连接重置 / 超时 / 5xx / 429 / 403 按退避重试；404 / 410 直接判定不存在。
+    """
+    last_exc: Exception | None = None
+    for attempt in range(config.RETRY_TIMES + 1):
+        try:
+            resp = session.get(url, headers=headers,
+                                timeout=config.REQUEST_TIMEOUT, stream=True)
+            status = resp.status_code
+            if status in (404, 410):
+                return resp, f"资源不存在（HTTP {status}）"
+            if status == 403:
+                if attempt < config.RETRY_TIMES:
+                    resp.close()
+                    time.sleep(config.RETRY_BACKOFF * (attempt + 1))
+                    continue
+                return resp, "禁止访问（HTTP 403，可能有防盗链或登录限制）"
+            if status == 429 or 500 <= status < 600:
+                last_exc = requests.HTTPError(f"HTTP {status}")
+                resp.close()
+                if attempt < config.RETRY_TIMES:
+                    time.sleep(config.RETRY_BACKOFF * (attempt + 1))
+                    continue
+                return resp, f"服务端暂时不可用（HTTP {status}）"
+            return resp, None
+        except _RETRYABLE_NET as exc:  # noqa: PERF203
+            last_exc = exc
+            if attempt < config.RETRY_TIMES:
+                time.sleep(config.RETRY_BACKOFF * (attempt + 1))
+                continue
+            raise
+    if last_exc:
+        raise last_exc
+    return None, "下载失败"  # pragma: no cover
+
+
 def download_one(url: str, dest_dir: str, index: int,
                  session: requests.Session, on_item, *,
                  domain: str, title: str, mtype: str,
                  min_width: int = 0, min_height: int = 0,
                  min_image_bytes: int = 0, min_video_bytes: int = 0,
-                 overwrite: bool = False) -> None:
+                 overwrite: bool = False, referer: str | None = None) -> None:
     """下载单个媒体文件；不满足尺寸/大小阈值则丢弃并回调 filtered。
 
     on_item(url, path, size, status, error, width, height, title)
     """
     folder = safe_folder(title, url)
     host_dir = os.path.join(dest_dir, domain, folder)
-    headers = {"User-Agent": config.USER_AGENT, "Referer": url}
+    # Referer 优先用来源页面地址；缺失时回退资源直链本身，兼容校验域名的防盗链站点
+    headers = {"User-Agent": config.USER_AGENT, "Referer": referer or url}
 
     # 增量模式：先按本站已下载清单比对，已下载过的直接跳过，不重复请求
     if not overwrite and is_downloaded(domain, url):
@@ -132,10 +188,24 @@ def download_one(url: str, dest_dir: str, index: int,
                 None, None, title)
         return
 
+    # 每个下载任务使用独立会话：requests.Session 非线程安全，
+    # 多线程共享同一连接池会引发连接竞争 / 响应错乱 / 空体。
+    session = requests.Session()
+    resp = None
     try:
-        resp = session.get(url, headers=headers, timeout=config.REQUEST_TIMEOUT, stream=True)
-        resp.raise_for_status()
+        resp, fatal = _fetch_with_retry(session, url, headers)
+        if fatal:
+            on_item(url, None, 0, "error", fatal, None, None, title)
+            return
+
         content_type = resp.headers.get("Content-Type", "")
+        ctype_main = content_type.split(";")[0].strip().lower()
+        if ctype_main in _NON_MEDIA_CT:
+            resp.close()
+            on_item(url, None, 0, "error", "返回网页/登录墙，非媒体资源",
+                    None, None, title)
+            return
+
         name = _safe_name(url, index, content_type)
         path = os.path.join(host_dir, name)
 
@@ -164,11 +234,12 @@ def download_one(url: str, dest_dir: str, index: int,
                 if chunk:
                     fh.write(chunk)
                     total += len(chunk)
+        resp.close()
 
         if total == 0:
             os.remove(path)
             _cleanup_empty_dirs(host_dir)
-            on_item(url, None, 0, "error", "empty file", None, None, title)
+            on_item(url, None, 0, "error", "响应为空（0 字节）", None, None, title)
             return
 
         # 文件大小过滤
@@ -201,7 +272,19 @@ def download_one(url: str, dest_dir: str, index: int,
         on_item(url, path, total, "ok", None, width, height, title)
         rel = os.path.relpath(path, dest_dir).replace(os.sep, "/")
         mark_downloaded(domain, url, rel, total, title)
+    except requests.exceptions.RequestException as exc:
+        _cleanup_empty_dirs(host_dir)
+        reason = "连接被重置/网络错误" if isinstance(exc, requests.exceptions.ConnectionError) else type(exc).__name__
+        on_item(url, None, 0, "error", f"{reason}: {exc}",
+                None, None, title)
     except Exception as exc:  # noqa: BLE001
         _cleanup_empty_dirs(host_dir)
         on_item(url, None, 0, "error", f"{type(exc).__name__}: {exc}",
                 None, None, title)
+    finally:
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:  # noqa: BLE001
+                pass
+        session.close()
