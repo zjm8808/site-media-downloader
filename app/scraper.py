@@ -11,7 +11,7 @@ from . import config
 
 # 脚本 / 样式文本里出现的媒体链接（绝对、协议相对、相对路径均可）
 _MEDIA_RE = re.compile(
-    r'(?:https?:)?//[^\s"\'<>\\)(]+|'
+    r'(?:https?:)?//[^\s"'<>\\)(]+|'
     r'[\w./-]+\.(?:jpe?g|png|gif|webp|bmp|svg|avif|ico|jfif|mp4|webm|mov|mkv|avi|m4v|ts|flv|wmv|mpeg|mpg)',
     re.I,
 )
@@ -62,11 +62,26 @@ def guess_type(url: str) -> str | None:
     return None
 
 
+def _is_blocked(url: str) -> bool:
+    """命中广告 / 统计 / 追踪外链域名或路径关键词则跳过，避免死链与被墙域名计入失败。"""
+    p = urlparse(url)
+    host = p.netloc.lower()
+    for blocked in config.BLOCKED_HOSTS:
+        if host == blocked or host.endswith("." + blocked):
+            return True
+    path = p.path.lower()
+    if any(keyword in path for keyword in config.BLOCKED_PATH_KEYWORDS):
+        return True
+    return False
+
+
 def _add_media(found: dict[str, str], base_url: str, raw: str | None) -> None:
     if not raw:
         return
     url = _norm(urljoin(base_url, raw))
     if not url.startswith("http"):
+        return
+    if _is_blocked(url):
         return
     mtype = guess_type(url)
     if mtype:
@@ -173,7 +188,7 @@ def _id_attribute_links(soup: BeautifulSoup, base_url: str) -> list[str]:
     return links
 
 
-_JS_LINK_RE = re.compile(r'(?:https?:)?//[^\s"\'<>\\)(]+|/[\w./?=&%#-]+')
+_JS_LINK_RE = re.compile(r'(?:https?:)?//[^\s"'<>\\)(]+|/[\w./?=&%#-]+')
 
 
 def _js_handler_links(soup: BeautifulSoup, base_url: str) -> list[str]:
