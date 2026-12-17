@@ -28,7 +28,8 @@ def _chromium_executable() -> str | None:
 
 def crawl_browser(start_url: str, max_depth: int, max_pages: int,
                   on_log=None, on_progress=None, on_media=None,
-                  should_stop=None, state_dir: str | None = None) -> scraper.ScrapeResult:
+                  should_stop=None, state_dir: str | None = None,
+                  proxy: str = "") -> scraper.ScrapeResult:
     """用无头浏览器逐页渲染后抓取媒体链接与同域页面链接。
 
     相比 requests，能拿到 JS 渲染后 DOM 里出现的资源。
@@ -65,9 +66,9 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
             launch_kwargs["executable_path"] = chrome_exe
         browser = p.chromium.launch(**launch_kwargs)
         context_kwargs: dict = {"user_agent": config.USER_AGENT}
-        # 出站代理：读取 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 环境变量，被墙/不可达站点可经代理访问
-        proxy_url = (os.environ.get("HTTP_PROXY") or os.environ.get("HTTPS_PROXY")
-                     or os.environ.get("ALL_PROXY") or "")
+        # 出站代理：任务传入的代理优先；未填则回退 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY 环境变量
+        proxy_url = proxy or (os.environ.get("HTTP_PROXY") or os.environ.get("HTTPS_PROXY")
+                              or os.environ.get("ALL_PROXY") or "")
         if proxy_url:
             context_kwargs["proxy"] = {"server": proxy_url}
         context = browser.new_context(**context_kwargs)
