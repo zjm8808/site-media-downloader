@@ -317,11 +317,14 @@ def download_one(url: str, dest_dir: str, index: int,
                         f"无法读取图片尺寸: {type(exc).__name__}", None, None, title)
                 return
 
-            if (min_width > 0 and width < min_width) or (min_height > 0 and height < min_height):
+            # 宽/高任一达标即保留：仅当宽、高都低于阈值才过滤（避免竖图宽小高大被误杀）
+            width_below = min_width > 0 and width < min_width
+            height_below = min_height > 0 and height < min_height
+            if width_below and height_below:
                 os.remove(path)
                 _cleanup_empty_dirs(host_dir)
                 on_item(url, None, total, "filtered",
-                        f"尺寸 {width}x{height} 低于阈值", width, height, title)
+                        f"尺寸 {width}x{height} 宽高均低于阈值", width, height, title)
                 return
 
         on_item(url, path, total, "ok", None, width, height, title)
