@@ -106,7 +106,7 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.9.0</span></h1>
+  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.9.1</span></h1>
   <p class="tip">输入站点首页，无头浏览器自动递归抓取同域页面中的图片 / 视频；保存目录为
     <code>站点域名/页面标题/</code>。可设置图片最小宽高、最小大小和视频最小大小进行过滤。
     请仅下载你有权获取的资源，并遵守站点版权与 robots 规则。</p>
@@ -258,6 +258,35 @@
               <tbody id="rss-list"></tbody>
             </table>
             <div id="rss-queue" class="muted" style="font-size:12px;margin-top:8px;"></div>
+          </div>
+
+          <div class="group">
+            <div class="group-title">关键词网址采集</div>
+            <p class="tip" style="margin:0 0 6px;">按关键词批量检索标题 / 网址 / 摘要，可导出 CSV；浏览器源（百度/360）较慢，纯请求源易被风控。</p>
+            <div class="field">
+              <label>关键词（一行一个，去空去重）</label>
+              <textarea id="collect-keywords" rows="4" class="batch-textarea"
+                placeholder="群晖 Docker 部署&#10;Home Assistant 接入&#10;FFmpeg 硬件加速"></textarea>
+            </div>
+            <div class="grid" style="margin-top:14px;">
+              <div class="field"><label>数据源</label>
+                <select id="collect-provider"></select></div>
+              <div class="field"><label>每个关键词条数</label>
+                <input type="number" id="collect-max" value="12" min="1" max="50"></div>
+              <div class="field"><label>词间间隔(秒)</label>
+                <input type="number" id="collect-delay" value="0.8" min="0" max="10" step="0.2"></div>
+            </div>
+            <div class="row" style="margin-top:14px;">
+              <button type="button" id="collect-btn">开始采集</button>
+              <button type="button" class="secondary" id="collect-csv-btn" disabled>导出 CSV</button>
+              <span class="muted" id="collect-status"></span>
+            </div>
+            <table style="margin-top:14px;">
+              <thead>
+                <tr><th>关键词</th><th>标题</th><th>网址</th><th>摘要</th><th>来源</th></tr>
+              </thead>
+              <tbody id="collect-list"></tbody>
+            </table>
           </div>
         </div>
 
@@ -454,6 +483,7 @@ async function init() {
   showMain();
   loadHistory();
   loadFeeds();
+  loadCollectProviders();
   restoreRunningTask();
 }
 
@@ -1065,6 +1095,117 @@ $("batch-clear").addEventListener("click", () => {
 
 $("rss-add").addEventListener("click", addFeed);
 $("rss-refresh").addEventListener("click", loadFeeds);
+
+// --------------------------------------------------------------------------- #
+// 关键词网址采集
+// --------------------------------------------------------------------------- #
+
+let collectRows = [];  // 当前采集结果 [{keyword,title,url,description,source}]
+
+async function loadCollectProviders() {
+  try {
+    const resp = await apiFetch("/api/collect/providers");
+    const data = await resp.json();
+    const sel = $("collect-provider");
+    sel.innerHTML = "";
+    (data.providers || []).forEach(p => {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.label;
+      sel.appendChild(opt);
+    });
+  } catch (e) { if (e.message !== "unauthorized") console.error("providers", e); }
+}
+
+async function submitCollect() {
+  const keywords = $("collect-keywords").value.split(/\r?\n/)
+    .map(s => s.trim()).filter(Boolean)
+    .filter((k, i, arr) => arr.indexOf(k) === i);
+  if (!keywords.length) { alert("请至少输入一个关键词"); return; }
+  const provider = $("collect-provider").value;
+  const max_results = +$("collect-max").value || 12;
+  const delay = +$("collect-delay").value || 0;
+
+  $("collect-btn").disabled = true;
+  $("collect-csv-btn").disabled = true;
+  $("collect-status").textContent = "采集中…";
+  $("collect-list").innerHTML = "";
+  collectRows = [];
+  try {
+    const resp = await apiFetch("/api/collect", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keywords, max_results, provider, delay })
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      $("collect-status").textContent = data.error || "采集失败";
+      return;
+    }
+    renderCollect(data);
+  } catch (e) {
+    if (e.message === "unauthorized") return;
+    $("collect-status").textContent = "网络错误：" + e.message;
+  } finally {
+    $("collect-btn").disabled = false;
+  }
+}
+
+function renderCollect(data) {
+  const tbody = $("collect-list");
+  tbody.innerHTML = "";
+  collectRows = [];
+  (data.items || []).forEach(group => {
+    if (!group.ok) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${escapeHtml(group.keyword)}</td>
+        <td colspan="4" class="err-text">${escapeHtml(group.error || "检索失败")}</td>`;
+      tbody.appendChild(tr);
+      return;
+    }
+    (group.results || []).forEach(r => {
+      collectRows.push({
+        keyword: group.keyword, title: r.title, url: r.url,
+        description: r.description, source: r.source
+      });
+      const tr = document.createElement("tr");
+      const urlCell = r.url
+        ? `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener" title="${escapeHtml(r.url)}">${hostOf(r.url)}</a>`
+        : "-";
+      tr.innerHTML = `<td class="muted">${escapeHtml(group.keyword)}</td>
+        <td>${escapeHtml(r.title)}</td>
+        <td class="muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${urlCell}</td>
+        <td class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(r.description)}</td>
+        <td class="muted">${escapeHtml(r.source)}</td>`;
+      tbody.appendChild(tr);
+    });
+  });
+  $("collect-status").textContent = `共 ${data.total || 0} 条`;
+  $("collect-csv-btn").disabled = !collectRows.length;
+}
+
+function csvCell(v) {
+  const s = String(v == null ? "" : v);
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+
+function exportCollectCsv() {
+  if (!collectRows.length) return;
+  const header = ["关键词", "标题", "网址", "摘要", "来源"];
+  const lines = [header.map(csvCell).join(",")];
+  collectRows.forEach(r => lines.push(
+    [r.keyword, r.title, r.url, r.description, r.source].map(csvCell).join(",")
+  ));
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")],
+    { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "网址采集_" + new Date().toISOString().slice(0, 10) + ".csv";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+$("collect-btn").addEventListener("click", submitCollect);
+$("collect-csv-btn").addEventListener("click", exportCollectCsv);
 
 init();
 </script>
