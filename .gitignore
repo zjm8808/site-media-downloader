@@ -4,3 +4,7 @@ downloads/
 .venv/
 venv/
 *.zip
+*.bak-*
+*.bak.*
+app.bak.*
+.env
