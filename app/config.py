@@ -1,6 +1,6 @@
 import os
 
-APP_VERSION = "1.9.2"
+APP_VERSION = "1.9.3"
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/data/downloads")
 
 DEFAULT_MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "3"))
