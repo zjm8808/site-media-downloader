@@ -34,6 +34,7 @@
     .group { margin-top: 18px; padding-top: 16px; border-top: 1px dashed var(--border); }
     .group-title { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 12px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px 16px; }
+    .grid.compact { grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 12px 14px; }
     .grid .field { min-width: 0; }
     .field { display: flex; flex-direction: column; gap: 5px; }
     .field input, .field select { width: 100%; }
@@ -106,7 +107,7 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.9.1</span></h1>
+  <h1>站点媒体批量下载器 <span class="muted" style="font-size:13px;font-weight:normal">v1.9.2</span></h1>
   <p class="tip">输入站点首页，无头浏览器自动递归抓取同域页面中的图片 / 视频；保存目录为
     <code>站点域名/页面标题/</code>。可设置图片最小宽高、最小大小和视频最小大小进行过滤。
     请仅下载你有权获取的资源，并遵守站点版权与 robots 规则。</p>
@@ -157,19 +158,17 @@
           <div class="field grow"><label>站点 URL</label>
             <input type="text" id="url" placeholder="单站网址/关键词；批量请填高级选项「多站点批量」列表"></div>
         </div>
-        <div class="grid" style="margin-top:14px;">
+        <div class="grid compact" style="margin-top:14px;">
           <div class="field"><label>抓取深度</label><input type="number" id="max_depth" value="3" min="1" max="30"></div>
           <div class="field"><label>最多页面</label><input type="number" id="max_pages" value="200" min="1" max="1000000"></div>
           <div class="field"><label>下载并发</label><input type="number" id="concurrency" value="4" min="1" max="32"></div>
+          <div class="field"><label>最小宽(px)</label><input type="number" id="min_width" value="300" min="0"></div>
+          <div class="field"><label>最小高(px)</label><input type="number" id="min_height" value="300" min="0"></div>
         </div>
 
         <div class="group">
-          <div class="group-title">过滤规则</div>
-          <div class="grid">
-            <div class="field"><label>图片最小宽(px)</label><input type="number" id="min_width" value="300" min="0"></div>
-            <div class="field"><label>图片最小高(px)</label><input type="number" id="min_height" value="300" min="0"></div>
-          </div>
-          <div class="checks" style="margin-top:14px;">
+          <div class="group-title">内容类型</div>
+          <div class="checks">
             <label><input type="checkbox" name="types" value="image" checked> 图片</label>
             <label><input type="checkbox" name="types" value="video" checked> 视频</label>
           </div>
@@ -418,6 +417,37 @@ let allItems = [];      // 当前任务全部条目（分页基于这份清单�
 let page = 1;
 let pageSize = +(localStorage.getItem("smd_page_size") || 20);
 
+// 表单输入本地记忆：刷新后回填上次填写内容，不再重置为默认值
+const FORM_KEY = "smd_form";
+const FORM_TEXT_IDS = ["url", "max_depth", "max_pages", "concurrency", "min_width", "min_height",
+  "min_image_kb", "min_video_mb", "max_image_kb", "max_video_mb", "exclude_exts",
+  "include_keywords", "exclude_keywords", "name_prefix", "name_template", "index_start",
+  "proxy", "batch_urls"];
+
+function saveForm() {
+  try {
+    const data = {};
+    FORM_TEXT_IDS.forEach(id => { const el = $(id); if (el) data[id] = el.value; });
+    data.types = [...document.querySelectorAll('input[name=types]:checked')].map(i => i.value);
+    data.mode = document.querySelector('input[name=download_mode]:checked')?.value || "incremental";
+    localStorage.setItem(FORM_KEY, JSON.stringify(data));
+  } catch (e) { /* 忽略存储异常 */ }
+}
+
+function restoreForm() {
+  let data = {};
+  try { data = JSON.parse(localStorage.getItem(FORM_KEY) || "{}"); } catch (e) { data = {}; }
+  FORM_TEXT_IDS.forEach(id => { const el = $(id); if (el && data[id] != null) el.value = data[id]; });
+  if (Array.isArray(data.types)) {
+    document.querySelectorAll('input[name=types]').forEach(cb => { cb.checked = data.types.includes(cb.value); });
+  }
+  if (data.mode) {
+    const r = document.querySelector(`input[name=download_mode][value="${data.mode}"]`);
+    if (r) r.checked = true;
+  }
+  updateBatchCount();
+}
+
 function authHeaders() {
   return token ? { "Authorization": "Bearer " + token } : {};
 }
@@ -482,6 +512,7 @@ async function init() {
   if (!me.initialized) { showSetup(); return; }
   if (!token) { showLogin(); return; }
   showMain();
+  restoreForm();
   loadHistory();
   loadFeeds();
   loadCollectProviders();
@@ -662,6 +693,7 @@ async function startBatch(urls) {
 
 async function submitTask(e) {
   e.preventDefault();
+  saveForm();
   const single = $("url").value.trim();
   const urls = parseBatchUrls();
   if (single && !urls.includes(single)) urls.unshift(single);
@@ -1098,7 +1130,12 @@ $("batch_urls").addEventListener("input", updateBatchCount);
 $("batch-clear").addEventListener("click", () => {
   $("batch_urls").value = "";
   updateBatchCount();
+  saveForm();
 });
+
+// 表单任意输入/勾选/单选变化即本地记忆，刷新后自动回填
+$("task-form").addEventListener("input", saveForm);
+$("task-form").addEventListener("change", saveForm);
 
 $("rss-add").addEventListener("click", addFeed);
 $("rss-refresh").addEventListener("click", loadFeeds);
