@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import threading
+import time
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -19,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.requests import Request
 
-from . import browser_crawler, config, downloader, scraper, site_state
+from . import browser_crawler, config, downloader, feeds, scraper, site_state
 
 app = FastAPI(title="Site Media Downloader", version=config.APP_VERSION)
 
@@ -394,6 +395,91 @@ def _abort_batch(reason: str) -> None:
     _save_batch(batch)
 
 
+# --------------------------------------------------------------------------- #
+# RSS 订阅：定时拉取 feed，发现新条目入队；空闲时串行组批次抓取下载
+# --------------------------------------------------------------------------- #
+
+def _rss_settings() -> TaskCreate:
+    """RSS 触发任务的默认抓取设置：增量模式、浅抓单篇文章页。"""
+    settings = TaskCreate()
+    settings.max_depth = 1
+    settings.max_pages = 20
+    settings.mode = "incremental"
+    return settings
+
+
+def _enqueue_feed_items(feed: dict, new_items: list[dict]) -> None:
+    """把 feed 新条目入队，并把 guid 记入订阅 seen，避免下轮重复入队。"""
+    queued = [
+        {
+            "guid": it["guid"], "url": it.get("link", ""), "title": it.get("title", ""),
+            "feed_id": feed["id"], "feed_title": feed.get("title", ""),
+            "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        }
+        for it in new_items if it.get("link")
+    ]
+    if not queued:
+        return
+    feeds.enqueue(queued)
+    seen = set(feed.get("seen", []))
+    seen.update(e["guid"] for e in queued)
+    feed["seen"] = list(seen)[-config.FEED_SEEN_KEEP:]
+
+
+def _check_one_feed(feed_id: str) -> None:
+    """检查单个订阅：拉取对比新条目并入队；失败回写错误状态。"""
+    feed = feeds.get_feed(feed_id)
+    if not feed:
+        return
+    try:
+        new_items = feeds.check_feed(feed)
+        _enqueue_feed_items(feed, new_items)
+        feeds.upsert_feed(feed)
+    except Exception as exc:  # noqa: BLE001
+        feed["last_status"] = "error"
+        feed["last_error"] = f"{type(exc).__name__}: {exc}"
+        feed["last_check_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+        feeds.upsert_feed(feed)
+    _drain_rss_queue()
+
+
+def _rss_check_feeds() -> None:
+    for feed in feeds.list_feeds():
+        if not feed.get("enabled", True):
+            continue
+        _check_one_feed(feed["id"])
+
+
+def _drain_rss_queue() -> None:
+    """无运行批次时，把 RSS 待跑队列组一个持久化批次串行抓取下载。"""
+    global batch
+    if batch and batch["status"] == "running":
+        return
+    entries = feeds.load_queue().get("entries", [])
+    if not entries:
+        return
+    urls = [e["url"] for e in entries if e.get("url")]
+    b = _make_batch(urls, _rss_settings())
+    if not b["entries"]:
+        feeds.clear_queue()
+        return
+    batch = b
+    _save_batch(batch)
+    feeds.clear_queue()
+    _start_next_entry()
+
+
+def _rss_scheduler_loop() -> None:
+    interval = max(1, config.FEED_POLL_INTERVAL_MIN) * 60
+    while True:
+        time.sleep(interval)
+        try:
+            _rss_check_feeds()
+            _drain_rss_queue()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _run_task(task_id: str) -> None:
     task = tasks[task_id]
     try:
@@ -712,6 +798,75 @@ def delete_history(record_id: str):
     return {"ok": True, "deleted": record_id}
 
 
+# --------------------------------------------------------------------------- #
+# RSS 订阅管理接口
+# --------------------------------------------------------------------------- #
+
+class FeedIn(BaseModel):
+    url: str
+    proxy: str = ""
+    enabled: bool = True
+
+
+class FeedUpdate(BaseModel):
+    enabled: bool | None = None
+    proxy: str | None = None
+
+
+@app.get("/api/feeds")
+def list_feeds():
+    """返回订阅列表与 RSS 待跑队列。"""
+    return {"feeds": feeds.list_feeds(),
+            "queue": feeds.load_queue().get("entries", [])}
+
+
+@app.post("/api/feeds")
+def add_feed(body: FeedIn):
+    """新增订阅：先拉取校验 feed 可解析，现有条目作为基线（不回溯下载）。"""
+    url = (body.url or "").strip()
+    if not url.startswith(("http://", "https://")):
+        return JSONResponse({"error": "请输入有效的 RSS / Atom 订阅地址（http/https）"}, status_code=400)
+    if any(f.get("url") == url for f in feeds.list_feeds()):
+        return JSONResponse({"error": "该订阅地址已存在"}, status_code=400)
+    feed = feeds.new_feed(url, body.proxy, body.enabled)
+    try:
+        feeds.baseline(feed)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(
+            {"error": f"拉取/解析失败：{type(exc).__name__}: {exc}"}, status_code=400)
+    feeds.upsert_feed(feed)
+    return feed
+
+
+@app.put("/api/feeds/{feed_id}")
+def update_feed(feed_id: str, body: FeedUpdate):
+    feed = feeds.get_feed(feed_id)
+    if not feed:
+        return JSONResponse({"error": "订阅不存在"}, status_code=404)
+    if body.enabled is not None:
+        feed["enabled"] = bool(body.enabled)
+    if body.proxy is not None:
+        feed["proxy"] = config.normalize_proxy(body.proxy)
+    feeds.upsert_feed(feed)
+    return feed
+
+
+@app.delete("/api/feeds/{feed_id}")
+def remove_feed(feed_id: str):
+    if not feeds.delete_feed(feed_id):
+        return JSONResponse({"error": "订阅不存在"}, status_code=404)
+    return {"ok": True, "deleted": feed_id}
+
+
+@app.post("/api/feeds/{feed_id}/check")
+def check_feed_now(feed_id: str):
+    """立即手动检查一次该订阅（异步后台执行）。"""
+    if not feeds.get_feed(feed_id):
+        return JSONResponse({"error": "订阅不存在"}, status_code=404)
+    threading.Thread(target=_check_one_feed, args=(feed_id,), daemon=True).start()
+    return {"ok": True}
+
+
 @app.get("/api/tasks/{task_id}")
 def get_task(task_id: str):
     task = tasks.get(task_id)
@@ -769,6 +924,8 @@ def index():
 def _on_startup():
     # 容器重启后，从持久化清单恢复未完成批次并自动续跑
     _restore_batch()
+    # 后台定时轮询 RSS 订阅，发现新条目自动排队下载
+    threading.Thread(target=_rss_scheduler_loop, daemon=True).start()
 
 
 app.mount("/files", StaticFiles(directory=config.DOWNLOAD_DIR), name="files")
