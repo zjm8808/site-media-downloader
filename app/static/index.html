@@ -232,6 +232,33 @@
               <input type="text" id="proxy" placeholder="如 192.168.31.1:7890，或 http://127.0.0.1:1080"></div>
             <div class="muted" style="font-size:12px;margin-top:6px;">支持 HTTP / SOCKS5；只填 主机:端口 时默认按 HTTP 代理处理。代理对网页抓取与媒体下载同时生效。</div>
           </div>
+
+          <div class="group">
+            <div class="toolbar">
+              <div class="group-title" style="margin-bottom:0;">RSS 订阅自动下载</div>
+              <span class="grow"></span>
+              <button type="button" class="secondary" id="rss-refresh">刷新</button>
+            </div>
+            <p class="tip" style="margin:6px 0 0;">订阅站点 RSS / Atom 源，后端按设定间隔定时检查，发现新发布内容自动抓取下载；首次订阅以现有内容为基线，不回溯下载。</p>
+            <div class="row" style="margin-top:12px;">
+              <div class="field grow">
+                <label>订阅地址（RSS / Atom URL）</label>
+                <input type="text" id="rss-url" placeholder="https://example.com/feed.xml">
+              </div>
+              <div class="field" style="min-width:200px;">
+                <label>代理地址（可选，留空直连）</label>
+                <input type="text" id="rss-proxy" placeholder="http://127.0.0.1:1080">
+              </div>
+              <button type="button" id="rss-add">添加订阅</button>
+            </div>
+            <table style="margin-top:14px;">
+              <thead>
+                <tr><th>标题</th><th>地址</th><th>状态</th><th>上次检查</th><th>上次新增</th><th>操作</th></tr>
+              </thead>
+              <tbody id="rss-list"></tbody>
+            </table>
+            <div id="rss-queue" class="muted" style="font-size:12px;margin-top:8px;"></div>
+          </div>
         </div>
 
         <div class="group">
@@ -264,33 +291,6 @@
           <button type="button" class="secondary" id="zip-btn" disabled>打包下载 ZIP</button>
         </div>
       </form>
-    </div>
-
-    <div class="card" id="rss-card">
-      <div class="toolbar">
-        <b>RSS 订阅自动下载</b>
-        <span class="grow"></span>
-        <button type="button" class="secondary" id="rss-refresh">刷新</button>
-      </div>
-      <p class="tip">订阅站点 RSS / Atom 源，后端按设定间隔定时检查，发现新发布内容自动抓取下载；首次订阅以现有内容为基线，不回溯下载。</p>
-      <div class="row" style="margin-top:12px;">
-        <div class="field grow">
-          <label>订阅地址（RSS / Atom URL）</label>
-          <input type="text" id="rss-url" placeholder="https://example.com/feed.xml">
-        </div>
-        <div class="field" style="min-width:200px;">
-          <label>代理地址（可选，留空直连）</label>
-          <input type="text" id="rss-proxy" placeholder="http://127.0.0.1:1080">
-        </div>
-        <button type="button" id="rss-add">添加订阅</button>
-      </div>
-      <table style="margin-top:14px;">
-        <thead>
-          <tr><th>标题</th><th>地址</th><th>状态</th><th>上次检查</th><th>上次新增</th><th>操作</th></tr>
-        </thead>
-        <tbody id="rss-list"></tbody>
-      </table>
-      <div id="rss-queue" class="muted" style="font-size:12px;margin-top:8px;"></div>
     </div>
 
     <div class="card hidden" id="task-card">
