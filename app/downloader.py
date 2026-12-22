@@ -205,7 +205,8 @@ def download_one(url: str, dest_dir: str, index: int,
     folder = safe_folder(title, url)
     host_dir = os.path.join(dest_dir, domain, folder)
     # Referer 优先用来源页面地址；缺失时回退资源直链本身，兼容校验域名的防盗链站点
-    headers = {"User-Agent": config.USER_AGENT, "Referer": referer or url}
+    headers = config.media_headers(referer)
+    headers["Referer"] = referer or url
 
     exclude = {e.lower().lstrip(".") for e in (exclude_exts or [])}
     url_ext = _ext_of(url, None)
