@@ -292,7 +292,7 @@ def crawl(start_url: str, max_depth: int, max_pages: int,
     visited: set[str] = set()
     queue: list[tuple[str, int]] = [(start_url, 0)]
     session = requests.Session()
-    headers = {"User-Agent": config.USER_AGENT}
+    headers = config.page_headers()
 
     while queue:
         if len(visited) >= max_pages:
