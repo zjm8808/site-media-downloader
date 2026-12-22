@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.requests import Request
 
-from . import browser_crawler, config, downloader, feeds, scraper, site_state
+from . import browser_crawler, collector, config, downloader, feeds, scraper, site_state
 
 app = FastAPI(title="Site Media Downloader", version=config.APP_VERSION)
 
@@ -911,6 +911,52 @@ def download_zip(task_id: str):
         media_type="application/zip",
         headers={"Content-Disposition": f"attachment; filename={task_id}.zip"},
     )
+
+
+# --------------------------------------------------------------------------- #
+# 关键词网址采集
+# --------------------------------------------------------------------------- #
+
+class CollectIn(BaseModel):
+    keywords: list[str]
+    max_results: int = 20
+    provider: str = "toutiao"
+    delay: float = 0.8
+
+
+@app.get("/api/collect/providers")
+def collect_providers():
+    """返回可选采集数据源（id 与展示名）。"""
+    return {"providers": [
+        {"id": pid, "label": collector.PROVIDER_LABELS[pid]}
+        for pid in collector.PROVIDERS
+    ]}
+
+
+@app.post("/api/collect")
+def collect_urls(body: CollectIn):
+    """批量关键词采集：去空去重后串行检索，词间限速；单源失败不中断整批。"""
+    keywords: list[str] = []
+    seen_kw: set[str] = set()
+    for raw in body.keywords:
+        kw = (raw or "").strip()
+        if kw and kw not in seen_kw:
+            seen_kw.add(kw)
+            keywords.append(kw)
+    if not keywords:
+        return JSONResponse({"error": "请至少输入一个关键词"}, status_code=400)
+    if len(keywords) > 50:
+        return JSONResponse({"error": "单次最多 50 个关键词"}, status_code=400)
+
+    provider = body.provider if body.provider in collector.PROVIDERS else "toutiao"
+    outputs: list[dict] = []
+    for idx, kw in enumerate(keywords):
+        outputs.append(collector.collect(kw, body.max_results, provider))
+        if idx < len(keywords) - 1 and body.delay > 0:
+            time.sleep(body.delay)
+
+    total = sum(len(r["results"]) for r in outputs)
+    return {"total": total, "items": outputs}
 
 
 @app.get("/", response_class=HTMLResponse)
