@@ -1,6 +1,6 @@
 import os
 
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.1"
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/data/downloads")
 
 DEFAULT_MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "3"))
@@ -33,8 +33,42 @@ BLOCKED_PATH_KEYWORDS = (
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
+
+# 浏览器客户端提示头（Ch-Ua 系列 + 语言）。部分图床前置 WAF（如阿里昆仑）
+# 仅带 UA 或缺这些头会按 ua-forbidden 直接返回 403，需补齐真实浏览器指纹。
+BROWSER_HINTS = {
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Sec-Ch-Ua": '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
+    "Sec-Ch-Ua-Mobile": "?0",
+    "Sec-Ch-Ua-Platform": '"Windows"',
+}
+
+
+def media_headers(referer: str | None) -> dict:
+    """媒体（图片/视频）下载请求头，按真实浏览器跨图床访问构造。"""
+    headers = {"User-Agent": USER_AGENT, **BROWSER_HINTS}
+    headers["Accept"] = "image/avif,image/webp,image/*,*/*;q=0.8"
+    headers["Sec-Fetch-Dest"] = "image"
+    headers["Sec-Fetch-Mode"] = "no-cors"
+    headers["Sec-Fetch-Site"] = "cross-site"
+    if referer:
+        headers["Referer"] = referer
+    return headers
+
+
+def page_headers() -> dict:
+    """网页抓取请求头，按浏览器导航访问构造。"""
+    headers = {"User-Agent": USER_AGENT, **BROWSER_HINTS}
+    headers["Accept"] = ("text/html,application/xhtml+xml,application/xml;q=0.9,"
+                         "image/avif,image/webp,*/*;q=0.8")
+    headers["Sec-Fetch-Dest"] = "document"
+    headers["Sec-Fetch-Mode"] = "navigate"
+    headers["Sec-Fetch-Site"] = "none"
+    headers["Sec-Fetch-User"] = "?1"
+    headers["Upgrade-Insecure-Requests"] = "1"
+    return headers
 
 
 def normalize_proxy(raw: str) -> str:
