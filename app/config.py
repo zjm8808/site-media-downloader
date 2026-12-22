@@ -1,12 +1,16 @@
 import os
 
-APP_VERSION = "1.8.4"
+APP_VERSION = "1.9.0"
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/data/downloads")
 
 DEFAULT_MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "3"))
 DEFAULT_MAX_PAGES = int(os.environ.get("MAX_PAGES", "200"))
 DEFAULT_CONCURRENCY = int(os.environ.get("CONCURRENCY", "4"))
 REQUEST_TIMEOUT = int(os.environ.get("REQUEST_TIMEOUT", "15"))
+
+# RSS 订阅：轮询间隔（分钟）与单订阅保留的已处理条目上限
+FEED_POLL_INTERVAL_MIN = int(os.environ.get("FEED_POLL_INTERVAL_MIN", "30"))
+FEED_SEEN_KEEP = int(os.environ.get("FEED_SEEN_KEEP", "500"))
 
 # 下载失败重试：连接重置 / 超时 / 5xx / 429 时限流重试次数与退避基数（秒）
 RETRY_TIMES = int(os.environ.get("RETRY_TIMES", "2"))
