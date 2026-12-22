@@ -963,7 +963,10 @@ def collect_urls(body: CollectIn):
 def index():
     index_path = os.path.join(os.path.dirname(__file__), "static", "index.html")
     with open(index_path, encoding="utf-8") as fh:
-        return HTMLResponse(fh.read())
+        return HTMLResponse(
+            fh.read(),
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
 
 
 @app.on_event("startup")
