@@ -279,11 +279,12 @@
             <div class="row" style="margin-top:14px;">
               <button type="button" id="collect-btn">开始采集</button>
               <button type="button" class="secondary" id="collect-csv-btn" disabled>导出 CSV</button>
+              <button type="button" class="secondary" id="collect-push-btn" disabled>全部推送下载</button>
               <span class="muted" id="collect-status"></span>
             </div>
             <table style="margin-top:14px;">
               <thead>
-                <tr><th>关键词</th><th>标题</th><th>网址</th><th>摘要</th><th>来源</th></tr>
+                <tr><th>关键词</th><th>标题</th><th>网址</th><th>摘要</th><th>来源</th><th>操作</th></tr>
               </thead>
               <tbody id="collect-list"></tbody>
             </table>
@@ -632,12 +633,7 @@ function parseBatchUrls() {
     .filter((u, i, arr) => arr.indexOf(u) === i);
 }
 
-async function submitTask(e) {
-  e.preventDefault();
-  const single = $("url").value.trim();
-  const urls = parseBatchUrls();
-  if (single && !urls.includes(single)) urls.unshift(single);
-  if (!urls.length) { alert("请输入站点网址，或在高级选项的多站点批量列表中填写"); return; }
+async function startBatch(urls) {
   const settings = collectSettings();
   $("start-btn").disabled = true;
   try {
@@ -649,17 +645,28 @@ async function submitTask(e) {
     if (!resp.ok) {
       alert(data.error || "创建批次失败");
       $("start-btn").disabled = false;
-      return;
+      return false;
     }
     batchState = data;
     $("task-card").classList.remove("hidden");
     poll();
     pollTimer = setInterval(poll, 1500);
+    return true;
   } catch (e) {
-    if (e.message === "unauthorized") return;
+    if (e.message === "unauthorized") return false;
     alert("提交失败：" + e.message);
     $("start-btn").disabled = false;
+    return false;
   }
+}
+
+async function submitTask(e) {
+  e.preventDefault();
+  const single = $("url").value.trim();
+  const urls = parseBatchUrls();
+  if (single && !urls.includes(single)) urls.unshift(single);
+  if (!urls.length) { alert("请输入站点网址，或在高级选项的多站点批量列表中填写"); return; }
+  await startBatch(urls);
 }
 
 function updateBatchBadge() {
@@ -1158,7 +1165,7 @@ function renderCollect(data) {
     if (!group.ok) {
       const tr = document.createElement("tr");
       tr.innerHTML = `<td>${escapeHtml(group.keyword)}</td>
-        <td colspan="4" class="err-text">${escapeHtml(group.error || "检索失败")}</td>`;
+        <td colspan="5" class="err-text">${escapeHtml(group.error || "检索失败")}</td>`;
       tbody.appendChild(tr);
       return;
     }
@@ -1171,16 +1178,24 @@ function renderCollect(data) {
       const urlCell = r.url
         ? `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener" title="${escapeHtml(r.url)}">${hostOf(r.url)}</a>`
         : "-";
+      const pushBtn = r.url
+        ? `<button type="button" class="secondary collect-push" data-url="${escapeHtml(r.url)}" style="padding:5px 10px;">推送下载</button>`
+        : "-";
       tr.innerHTML = `<td class="muted">${escapeHtml(group.keyword)}</td>
         <td>${escapeHtml(r.title)}</td>
         <td class="muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${urlCell}</td>
         <td class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(r.description)}</td>
-        <td class="muted">${escapeHtml(r.source)}</td>`;
+        <td class="muted">${escapeHtml(r.source)}</td>
+        <td>${pushBtn}</td>`;
       tbody.appendChild(tr);
     });
   });
+  tbody.querySelectorAll(".collect-push").forEach(btn => {
+    btn.addEventListener("click", () => pushCollectUrls([btn.dataset.url]));
+  });
   $("collect-status").textContent = `共 ${data.total || 0} 条`;
   $("collect-csv-btn").disabled = !collectRows.length;
+  $("collect-push-btn").disabled = !collectRows.length;
 }
 
 function csvCell(v) {
@@ -1204,8 +1219,23 @@ function exportCollectCsv() {
   URL.revokeObjectURL(a.href);
 }
 
+function collectValidUrls(rows) {
+  return [...new Set(rows.map(r => (r.url || "").trim()).filter(u => /^https?:\/\//i.test(u)))];
+}
+
+async function pushCollectUrls(urls) {
+  if (!urls || !urls.length) { alert("没有可推送的有效网址"); return; }
+  if (!confirm(`将把 ${urls.length} 个网址加入下载批次，递归抓取其中的图片 / 视频资源。是否继续？`)) return;
+  const ok = await startBatch(urls);
+  if (ok) {
+    $("collect-status").textContent = `已推送 ${urls.length} 个网址到下载批次`;
+    $("task-card").scrollIntoView({ behavior: "smooth" });
+  }
+}
+
 $("collect-btn").addEventListener("click", submitCollect);
 $("collect-csv-btn").addEventListener("click", exportCollectCsv);
+$("collect-push-btn").addEventListener("click", () => pushCollectUrls(collectValidUrls(collectRows)));
 
 init();
 </script>
