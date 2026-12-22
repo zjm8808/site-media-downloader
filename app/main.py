@@ -129,7 +129,8 @@ def _record_history(task: dict) -> None:
         {"url": it["url"], "rel": it["rel"], "title": it.get("title"),
          "size": it.get("size"), "status": it.get("status"),
          "error": it.get("error"),
-         "width": it.get("width"), "height": it.get("height")}
+         "width": it.get("width"), "height": it.get("height"),
+         "page": it.get("page", "")}
         for it in task["items"][-HISTORY_ITEMS_KEEP:]
     ]
     record = {
@@ -413,7 +414,7 @@ def _run_task(task_id: str) -> None:
                 task["media_total"] = n
 
         def on_item(url: str, path, size: int, status: str, error,
-                    width, height, title) -> None:
+                    width, height, title, referer: str | None = None) -> None:
             rel = None
             if path:
                 rel = os.path.relpath(path, config.DOWNLOAD_DIR).replace(os.sep, "/")
@@ -421,7 +422,8 @@ def _run_task(task_id: str) -> None:
                 task["items"].append(
                     {"url": url, "rel": rel, "path": path, "size": size,
                      "status": status, "error": error,
-                     "width": width, "height": height, "title": title}
+                     "width": width, "height": height, "title": title,
+                     "page": referer or ""}
                 )
                 if len(task["items"]) > ITEMS_KEEP:
                     del task["items"][: len(task["items"]) - ITEMS_KEEP]
@@ -445,9 +447,13 @@ def _run_task(task_id: str) -> None:
             with tasks_lock:
                 counter["i"] += 1
                 idx = counter["i"]
+
+            def _item_cb(_url, _path, _size, _status, _error, _w, _h, _title):
+                on_item(_url, _path, _size, _status, _error, _w, _h, _title, referer)
+
             futures.append(pool.submit(
                 downloader.download_one,
-                media_url, dest_dir, idx, None, on_item,
+                media_url, dest_dir, idx, None, _item_cb,
                 domain=domain, title=title, mtype=mtype,
                 min_width=task["min_width"], min_height=task["min_height"],
                 min_image_bytes=task["min_image_bytes"],
