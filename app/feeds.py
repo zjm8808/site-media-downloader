@@ -195,8 +195,11 @@ def fetch_feed(url: str, proxy: str = "") -> bytes:
     if proxy:
         sess.proxies = {"http": proxy, "https": proxy}
     try:
-        resp = sess.get(url, headers={"User-Agent": config.USER_AGENT},
-                        timeout=config.REQUEST_TIMEOUT)
+        resp = sess.get(url, headers={
+            "User-Agent": config.USER_AGENT, **config.BROWSER_HINTS,
+            "Accept": "application/rss+xml, application/atom+xml, "
+                      "application/xml, text/xml, */*;q=0.8",
+        }, timeout=config.REQUEST_TIMEOUT)
         resp.raise_for_status()
         return resp.content
     finally:
