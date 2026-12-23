@@ -1,12 +1,20 @@
 import os
 
-APP_VERSION = "1.9.3"
+APP_VERSION = "1.10.0"
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/data/downloads")
 
 DEFAULT_MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "3"))
 DEFAULT_MAX_PAGES = int(os.environ.get("MAX_PAGES", "200"))
 DEFAULT_CONCURRENCY = int(os.environ.get("CONCURRENCY", "4"))
 REQUEST_TIMEOUT = int(os.environ.get("REQUEST_TIMEOUT", "15"))
+
+# 浏览器滚动到底：最大轮数、每轮等待毫秒、高度连续稳定的轮数（达到即停止滚动）
+MAX_SCROLL_ROUNDS = int(os.environ.get("MAX_SCROLL_ROUNDS", "12"))
+SCROLL_WAIT_MS = int(os.environ.get("SCROLL_WAIT_MS", "500"))
+SCROLL_STABLE_ROUNDS = int(os.environ.get("SCROLL_STABLE_ROUNDS", "2"))
+
+# yt-dlp 子进程通道：单作品下载超时（秒）
+YDLP_TIMEOUT = int(os.environ.get("YDLP_TIMEOUT", "300"))
 
 # RSS 订阅：轮询间隔（分钟）与单订阅保留的已处理条目上限
 FEED_POLL_INTERVAL_MIN = int(os.environ.get("FEED_POLL_INTERVAL_MIN", "30"))
