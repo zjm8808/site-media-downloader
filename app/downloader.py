@@ -262,14 +262,14 @@ def download_one(url: str, dest_dir: str, index: int,
                  index_start: int = 1,
                  overwrite: bool = False, referer: str | None = None,
                  proxy: str = "", folder: str = "",
-                 dir_mode: str = "bucket") -> None:
+                 dir_mode: str = "title") -> None:
     """下载单个媒体文件；不满足尺寸/大小/类型阈值则丢弃并回调 filtered。
 
     dir_mode 决定二级目录：
-      - bucket：按文件名 MD5 前两位 hex 分 256 个桶（默认，单桶文件少、不卡）
+      - title：按页面标题建二级目录（默认，同页面/影集归一个文件夹）
+      - bucket：按文件名 MD5 前两位 hex 分 256 个桶（单桶文件少、不卡）
       - flat：完全平铺，文件直接落在域名一层，不建二级文件夹
       - home：归入域名下统一归档目录（folder 为主页 slug）
-      - title：按页面标题建二级目录
     on_item(url, path, size, status, error, width, height, title)
     """
     if dir_mode == "flat":
