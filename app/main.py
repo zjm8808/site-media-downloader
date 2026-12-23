@@ -213,7 +213,7 @@ class TaskCreate(BaseModel):
     mode: str = "incremental"
     # 任务级出站代理（http://host:port 或 socks5://host:port）；空串直连，其次读环境变量
     proxy: str = ""
-    # 目录层级：title=按页面标题分目录；home=统一归档到主页目录；flat=完全平铺到域名一层
+    # 目录层级：bucket=哈希分桶(默认)；title=按页面标题分目录；home=统一归档到主页目录；flat=完全平铺
     dir_mode: str | None = None
     # 兼容旧字段：archive_home=True 等价于 dir_mode=home
     archive_home: bool = False
@@ -221,12 +221,12 @@ class TaskCreate(BaseModel):
 
 def _new_task(url: str, body: TaskCreate) -> dict:
     mode = body.mode if body.mode in ("incremental", "overwrite") else "incremental"
-    if body.dir_mode in ("title", "home", "flat"):
+    if body.dir_mode in ("bucket", "title", "home", "flat"):
         dir_mode = body.dir_mode
     elif body.archive_home:
         dir_mode = "home"
     else:
-        dir_mode = "flat"
+        dir_mode = "bucket"
     return {
         "id": uuid.uuid4().hex[:12],
         "status": "pending",
@@ -504,8 +504,8 @@ def _run_task(task_id: str) -> None:
         task["dest_dir"] = dest_dir
         domain = urlparse(task["url"]).netloc
         state_dir = os.path.join(dest_dir, domain)
-        # 目录层级：title 按页面标题分目录；home 归入主页统一目录；flat 完全平铺到域名一层
-        dir_mode = task.get("dir_mode", "flat")
+        # 目录层级：bucket 哈希分桶(默认)；title 按页面标题分目录；home 归入主页统一目录；flat 完全平铺
+        dir_mode = task.get("dir_mode", "bucket")
         home_folder = _home_slug(task["url"]) if dir_mode == "home" else ""
         task["home_folder"] = home_folder
 
@@ -1080,3 +1080,30 @@ def _on_startup():
 
 app.mount("/files", StaticFiles(directory=config.DOWNLOAD_DIR), name="files")
 app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="static")
+
+
+if __name__ == "__main__":
+    import socket
+    import uvicorn
+
+    _PORT = 8090
+
+    def _make_sock(family: int, addr: str, v6only: int) -> socket.socket:
+        s = socket.socket(family, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == socket.AF_INET6:
+            # IPv6 套接字 V6ONLY=1，与 IPv4 套接字各绑各的，避免争抢 8090 端口
+            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, v6only)
+        s.bind((addr, _PORT))
+        s.listen(2048)
+        s.setblocking(False)
+        return s
+
+    # 双栈监听：IPv4 绑 0.0.0.0（内网/IPv4），IPv6 绑 ::（外网 IPv6 直连）。
+    # uvicorn Config 不接收 sockets，需自建套接字后交给 Server.run(sockets=...)。
+    _sockets = [
+        _make_sock(socket.AF_INET, "0.0.0.0", 0),
+        _make_sock(socket.AF_INET6, "::", 1),
+    ]
+    _config = uvicorn.Config(app, host="0.0.0.0", port=_PORT)
+    uvicorn.Server(_config).run(sockets=_sockets)
