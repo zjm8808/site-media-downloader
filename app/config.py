@@ -1,12 +1,16 @@
 import os
 
-APP_VERSION = "1.10.0"
+APP_VERSION = "1.10.2"
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/data/downloads")
 
 DEFAULT_MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "3"))
 DEFAULT_MAX_PAGES = int(os.environ.get("MAX_PAGES", "200"))
-DEFAULT_CONCURRENCY = int(os.environ.get("CONCURRENCY", "4"))
+DEFAULT_CONCURRENCY = int(os.environ.get("CONCURRENCY", "8"))
 REQUEST_TIMEOUT = int(os.environ.get("REQUEST_TIMEOUT", "15"))
+
+# 下载清单批量落盘：单域累积 N 条立即刷盘一次；后台线程每 interval 秒刷一次脏数据
+REGISTRY_FLUSH_THRESHOLD = int(os.environ.get("REGISTRY_FLUSH_THRESHOLD", "50"))
+REGISTRY_FLUSH_INTERVAL = int(os.environ.get("REGISTRY_FLUSH_INTERVAL", "10"))
 
 # 浏览器滚动到底：最大轮数、每轮等待毫秒、高度连续稳定的轮数（达到即停止滚动）
 MAX_SCROLL_ROUNDS = int(os.environ.get("MAX_SCROLL_ROUNDS", "12"))
@@ -31,12 +35,17 @@ BLOCKED_HOSTS = {
     "hm.baidu.com", "alimama.com", "tanx.com", "adsafeprotected.com",
     "imasdk.googleapis.com", "sda1.dev", "8de2g67d.com", "px.ads",
     "stats.wp.com", "pixel.wp.com", "connect.facebook.net",
+    # 微信公众号界面 UI 资源域（SVG 图标 / 脚本），正文配图均在 qpic.cn
+    "res.wx.qq.com",
+    # 微信文章页域：提取到的媒体链接均为编辑器表情 / 分享卡片素材，正文配图在 qpic.cn
+    "mp.weixin.qq.com",
 }
 
 # 路径关键词命中视为广告位资源
 BLOCKED_PATH_KEYWORDS = (
     "/ads/", "/ad/", "/banner", "/advert", "taojianghu_pic_upload",
     "/track", "/statistics", "/analytics", "guanggao",
+    "newemoji",  # 微信编辑器表情包资源
 )
 
 USER_AGENT = (
