@@ -213,7 +213,7 @@ class TaskCreate(BaseModel):
     mode: str = "incremental"
     # 任务级出站代理（http://host:port 或 socks5://host:port）；空串直连，其次读环境变量
     proxy: str = ""
-    # 目录层级：bucket=哈希分桶(默认)；title=按页面标题分目录；home=统一归档到主页目录；flat=完全平铺
+    # 目录层级：title=按页面标题分目录(默认)；bucket=哈希分桶；home=统一归档到主页目录；flat=完全平铺
     dir_mode: str | None = None
     # 兼容旧字段：archive_home=True 等价于 dir_mode=home
     archive_home: bool = False
@@ -226,7 +226,7 @@ def _new_task(url: str, body: TaskCreate) -> dict:
     elif body.archive_home:
         dir_mode = "home"
     else:
-        dir_mode = "bucket"
+        dir_mode = "title"
     return {
         "id": uuid.uuid4().hex[:12],
         "status": "pending",
@@ -504,8 +504,8 @@ def _run_task(task_id: str) -> None:
         task["dest_dir"] = dest_dir
         domain = urlparse(task["url"]).netloc
         state_dir = os.path.join(dest_dir, domain)
-        # 目录层级：bucket 哈希分桶(默认)；title 按页面标题分目录；home 归入主页统一目录；flat 完全平铺
-        dir_mode = task.get("dir_mode", "bucket")
+        # 目录层级：title 按页面标题分目录(默认)；bucket 哈希分桶；home 归入主页统一目录；flat 完全平铺
+        dir_mode = task.get("dir_mode", "title")
         home_folder = _home_slug(task["url"]) if dir_mode == "home" else ""
         task["home_folder"] = home_folder
 
