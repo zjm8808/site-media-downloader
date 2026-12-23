@@ -213,12 +213,20 @@ class TaskCreate(BaseModel):
     mode: str = "incremental"
     # 任务级出站代理（http://host:port 或 socks5://host:port）；空串直连，其次读环境变量
     proxy: str = ""
-    # archive_home=True：把该主页（博主）下的全部资源归档到同一目录；False：按页面标题分目录
+    # 目录层级：title=按页面标题分目录；home=统一归档到主页目录；flat=完全平铺到域名一层
+    dir_mode: str | None = None
+    # 兼容旧字段：archive_home=True 等价于 dir_mode=home
     archive_home: bool = False
 
 
 def _new_task(url: str, body: TaskCreate) -> dict:
     mode = body.mode if body.mode in ("incremental", "overwrite") else "incremental"
+    if body.dir_mode in ("title", "home", "flat"):
+        dir_mode = body.dir_mode
+    elif body.archive_home:
+        dir_mode = "home"
+    else:
+        dir_mode = "flat"
     return {
         "id": uuid.uuid4().hex[:12],
         "status": "pending",
@@ -242,7 +250,8 @@ def _new_task(url: str, body: TaskCreate) -> dict:
         "name_template": body.name_template or "original",
         "index_start": max(1, body.index_start or 1),
         "proxy": config.normalize_proxy(body.proxy),
-        "archive_home": bool(body.archive_home),
+        "dir_mode": dir_mode,
+        "archive_home": dir_mode == "home",
         "home_folder": "",
         "logs": [],
         "items": [],
@@ -495,8 +504,9 @@ def _run_task(task_id: str) -> None:
         task["dest_dir"] = dest_dir
         domain = urlparse(task["url"]).netloc
         state_dir = os.path.join(dest_dir, domain)
-        # 按主页归档：开启时全部资源归入域名下同一个主页目录；关闭则按页面标题分目录
-        home_folder = _home_slug(task["url"]) if task["archive_home"] else ""
+        # 目录层级：title 按页面标题分目录；home 归入主页统一目录；flat 完全平铺到域名一层
+        dir_mode = task.get("dir_mode", "flat")
+        home_folder = _home_slug(task["url"]) if dir_mode == "home" else ""
         task["home_folder"] = home_folder
 
         # 平台识别：取对应登录 Cookie，供浏览器上下文注入 / yt-dlp 使用
@@ -570,6 +580,7 @@ def _run_task(task_id: str) -> None:
                 referer=referer,
                 proxy=task.get("proxy", ""),
                 folder=home_folder,
+                dir_mode=dir_mode,
             ))
 
         def on_media(page_media: dict[str, str], title: str, page_url: str) -> None:
