@@ -29,7 +29,7 @@ def _chromium_executable() -> str | None:
 def crawl_browser(start_url: str, max_depth: int, max_pages: int,
                   on_log=None, on_progress=None, on_media=None,
                   should_stop=None, state_dir: str | None = None,
-                  proxy: str = "") -> scraper.ScrapeResult:
+                  proxy: str = "", cookies: list[dict] | None = None) -> scraper.ScrapeResult:
     """用无头浏览器逐页渲染后抓取媒体链接与同域页面链接。
 
     相比 requests，能拿到 JS 渲染后 DOM 里出现的资源。
@@ -72,6 +72,12 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
         if proxy_url:
             context_kwargs["proxy"] = {"server": proxy_url}
         context = browser.new_context(**context_kwargs)
+        # 注入站点登录 Cookie（拼多多 / 抖音等需登录态才能渲染出视频直链）
+        if cookies:
+            try:
+                context.add_cookies(cookies)
+            except Exception:  # noqa: BLE001
+                pass
         page = context.new_page()
 
         try:
@@ -90,15 +96,23 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
                         page.goto(url, wait_until="domcontentloaded",
                                   timeout=config.REQUEST_TIMEOUT * 1000)
                         page.wait_for_timeout(1500)
-                        # 分段滚动到底，触发滚动懒加载的图片/视频
+                        # 分段滚动到底，触发懒加载 / 无限滚动；高度连续两轮不再增长即视为加载完成
                         last_height = page.evaluate("document.body.scrollHeight")
-                        for _ in range(3):
+                        stable_rounds = 0
+                        for _ in range(config.MAX_SCROLL_ROUNDS):
                             page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                            page.wait_for_timeout(400)
+                            page.wait_for_timeout(config.SCROLL_WAIT_MS)
                             new_height = page.evaluate("document.body.scrollHeight")
                             if new_height == last_height:
-                                break
+                                stable_rounds += 1
+                                if stable_rounds >= config.SCROLL_STABLE_ROUNDS:
+                                    break
+                            else:
+                                stable_rounds = 0
                             last_height = new_height
+                        # 滚回顶部，让首屏 / 懒加载图片进入可视区
+                        page.evaluate("window.scrollTo(0, 0)")
+                        page.wait_for_timeout(200)
                     except Exception:
                         # 即使导航超时，也尝试取当前已渲染内容继续解析
                         pass
@@ -106,6 +120,9 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
                     soup = BeautifulSoup(html, "html.parser")
                     result.pages.append(url)
                     title = scraper.page_title(soup)
+                    # 起始主页（首页）标题作为归档目录名的依据
+                    if depth == 0 and not result.home_title and title:
+                        result.home_title = title
                     found = scraper.extract_media(soup, url)
                     new_media: dict[str, str] = {}
                     for media_url, mtype in found.items():
