@@ -79,6 +79,18 @@
     .history-toggle { cursor: pointer; }
     .history-toggle .arrow { transition: transform .2s; display: inline-block; margin-left: 8px; }
     .history-toggle.open .arrow { transform: rotate(180deg); }
+    /* 历史记录表格：固定列宽，长 URL 截断，按钮横排，避免整表过宽 */
+    .hist-table { table-layout: fixed; }
+    .hist-table th, .hist-table td { padding: 8px 6px; }
+    .hist-table .h-time { width: 92px; white-space: nowrap; }
+    .hist-table .h-site a, .hist-table .h-site .muted {
+      display: block; max-width: 100%; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap;
+    }
+    .hist-table .h-num { width: 54px; text-align: center; white-space: nowrap; }
+    .hist-table .h-status { width: 62px; white-space: nowrap; }
+    .hist-table .h-op { width: 118px; white-space: nowrap; }
+    .hist-table .h-op button { padding: 4px 8px; font-size: 12px; margin-right: 6px; }
     .auth-box { max-width: 380px; margin: 80px auto 0; }
     .auth-box input[type=password] { width: 100%; }
     .auth-err { color: var(--err); font-size: 13px; margin-top: 8px; min-height: 18px; }
@@ -351,9 +363,9 @@
             <button type="button" class="secondary" id="refresh-history">刷新</button>
           </div>
           <div id="history-body" class="hidden">
-            <table>
+            <table class="hist-table">
               <thead>
-                <tr><th>完成时间</th><th>站点</th><th>总数</th><th>成功</th><th>跳过</th><th>已过滤</th><th>失败</th><th>状态</th><th>操作</th></tr>
+                <tr><th class="h-time">完成时间</th><th class="h-site">站点</th><th class="h-num">总数</th><th class="h-num">成功</th><th class="h-num">跳过</th><th class="h-num">已过滤</th><th class="h-num">失败</th><th class="h-status">状态</th><th class="h-op">操作</th></tr>
               </thead>
               <tbody id="history-list"></tbody>
             </table>
@@ -997,24 +1009,22 @@ async function loadHistory() {
       const tr = document.createElement("tr");
       const statusText = { done: "完成", error: "失败", stopped: "已停止" }[r.status] || r.status;
       const time = (r.finished_at || "").replace("T", " ");
-      tr.innerHTML = `<td class="muted">${time}</td>
-        <td><a href="${r.url}" target="_blank">${r.domain}</a><div class="muted">${r.url}</div></td>
-        <td>${r.media_total}</td><td style="color:var(--ok)">${r.ok}</td>
-        <td class="muted">${r.skipped}</td><td style="color:#b45309">${r.filtered}</td>
-        <td class="err-text">${r.failed}</td><td>${statusText}</td><td></td>`;
+      const escUrl = escapeHtml(r.url);
+      tr.innerHTML = `<td class="h-time muted">${time}</td>
+        <td class="h-site"><a href="${r.url}" target="_blank" title="${escUrl}">${escapeHtml(r.domain)}</a><div class="muted" title="${escUrl}">${r.url}</div></td>
+        <td class="h-num">${r.media_total}</td><td class="h-num" style="color:var(--ok)">${r.ok}</td>
+        <td class="h-num muted">${r.skipped}</td><td class="h-num" style="color:#b45309">${r.filtered}</td>
+        <td class="h-num err-text">${r.failed}</td><td class="h-status">${statusText}</td><td class="h-op"></td>`;
       const delCell = tr.lastElementChild;
       const dlBtn = document.createElement("button");
       dlBtn.type = "button";
       dlBtn.className = "secondary";
       dlBtn.textContent = "重下";
-      dlBtn.style.padding = "5px 10px";
-      dlBtn.style.marginRight = "8px";
       dlBtn.addEventListener("click", () => redownload(r));
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "secondary";
       delBtn.textContent = "删除";
-      delBtn.style.padding = "5px 10px";
       delBtn.addEventListener("click", () => deleteHistory(r.id, r.domain));
       delCell.appendChild(dlBtn);
       delCell.appendChild(delBtn);
