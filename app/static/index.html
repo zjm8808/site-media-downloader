@@ -336,9 +336,10 @@
           <div class="field" style="margin-top:12px;">
             <label>目录层级</label>
             <select id="dir_mode">
-              <option value="flat" selected>完全平铺（存到域名一层，不建二级文件夹）</option>
+              <option value="title" selected>按页面标题分目录（同页面/影集归一个文件夹）</option>
+              <option value="bucket">智能分桶（按文件名哈希分 256 个子目录，单目录文件少、不卡）</option>
+              <option value="flat">完全平铺（存到域名一层，不建二级文件夹）</option>
               <option value="home">统一归档（全部存到一个主页目录）</option>
-              <option value="title">按页面标题分目录</option>
             </select>
           </div>
         </div>
