@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -20,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.requests import Request
 
-from . import browser_crawler, collector, config, downloader, feeds, scraper, site_state
+from . import browser_crawler, collector, config, cookie_store, downloader, feeds, platforms, scraper, site_state, ydlp
 
 app = FastAPI(title="Site Media Downloader", version=config.APP_VERSION)
 
@@ -212,6 +213,8 @@ class TaskCreate(BaseModel):
     mode: str = "incremental"
     # 任务级出站代理（http://host:port 或 socks5://host:port）；空串直连，其次读环境变量
     proxy: str = ""
+    # archive_home=True：把该主页（博主）下的全部资源归档到同一目录；False：按页面标题分目录
+    archive_home: bool = False
 
 
 def _new_task(url: str, body: TaskCreate) -> dict:
@@ -239,6 +242,8 @@ def _new_task(url: str, body: TaskCreate) -> dict:
         "name_template": body.name_template or "original",
         "index_start": max(1, body.index_start or 1),
         "proxy": config.normalize_proxy(body.proxy),
+        "archive_home": bool(body.archive_home),
+        "home_folder": "",
         "logs": [],
         "items": [],
         "errors": [],
@@ -490,6 +495,17 @@ def _run_task(task_id: str) -> None:
         task["dest_dir"] = dest_dir
         domain = urlparse(task["url"]).netloc
         state_dir = os.path.join(dest_dir, domain)
+        # 按主页归档：开启时全部资源归入域名下同一个主页目录；关闭则按页面标题分目录
+        home_folder = _home_slug(task["url"]) if task["archive_home"] else ""
+        task["home_folder"] = home_folder
+
+        # 平台识别：取对应登录 Cookie，供浏览器上下文注入 / yt-dlp 使用
+        pf = platforms.match_platform(task["url"])
+        cookie_str = cookie_store.get(pf["key"]) if pf else ""
+        browser_cookies = cookie_store.to_playwright(cookie_str, pf["domains"]) if pf else []
+        if pf:
+            task["logs"].append(f"识别平台：{pf['label']}（{'需登录 Cookie' if pf['need_cookie'] else '免登录'}"
+                                f"{'；优先 yt-dlp' if pf['ydlp'] else '；浏览器抓取'}）")
 
         pool = ThreadPoolExecutor(max_workers=task["concurrency"])
         futures: list = []
@@ -553,6 +569,7 @@ def _run_task(task_id: str) -> None:
                 overwrite=task["overwrite"],
                 referer=referer,
                 proxy=task.get("proxy", ""),
+                folder=home_folder,
             ))
 
         def on_media(page_media: dict[str, str], title: str, page_url: str) -> None:
@@ -581,19 +598,47 @@ def _run_task(task_id: str) -> None:
             _submit(p_url, p_meta.get("type", "image"),
                     p_meta.get("title", ""), p_meta.get("referer"))
 
-        result = browser_crawler.crawl_browser(
-            task["url"],
-            task["max_depth"],
-            task["max_pages"],
-            on_log=lambda m: task["logs"].append(m),
-            on_progress=on_progress,
-            on_media=on_media,
-            should_stop=lambda: task["stop"],
-            state_dir=state_dir,
-            proxy=task.get("proxy", ""),
-        )
+        # yt-dlp 优先：提取器成熟的平台先走子进程；无产出或失败再回退浏览器抓取
+        ydlp_items: list[dict] = []
+        if pf and pf.get("ydlp"):
+            ok, msg = ydlp.available()
+            if ok:
+                task["logs"].append(f"yt-dlp 通道：{msg}，尝试下载")
+                try:
+                    ydlp_items = ydlp.download(
+                        task["url"], dest_dir, proxy=task.get("proxy", ""),
+                        cookie_str=cookie_str, domain=domain)
+                    for it in ydlp_items:
+                        rel = os.path.relpath(it["path"], config.DOWNLOAD_DIR).replace(os.sep, "/")
+                        on_item(it["url"], it["path"], it["size"], "ok", None,
+                                None, None, pf["label"], None)
+                        downloader.mark_downloaded(domain, it["url"], rel, it["size"], pf["label"])
+                    if ydlp_items:
+                        task["logs"].append(f"yt-dlp 已产出 {len(ydlp_items)} 个文件，跳过浏览器抓取")
+                except Exception as exc:  # noqa: BLE001
+                    task["logs"].append(f"yt-dlp 未成功，回退浏览器抓取：{type(exc).__name__}: {exc}")
+                    ydlp_items = []
+            else:
+                task["logs"].append(f"yt-dlp 通道不可用：{msg}，改用浏览器抓取")
+
+        if not ydlp_items:
+            result = browser_crawler.crawl_browser(
+                task["url"],
+                task["max_depth"],
+                task["max_pages"],
+                on_log=lambda m: task["logs"].append(m),
+                on_progress=on_progress,
+                on_media=on_media,
+                should_stop=lambda: task["stop"],
+                state_dir=state_dir,
+                proxy=task.get("proxy", ""),
+                cookies=browser_cookies,
+            )
+        else:
+            result = scraper.ScrapeResult()
         task["pages"] = result.pages
         task["errors"] = result.errors
+        task["home_title"] = result.home_title
 
         if task["stop"]:
             # 收到停止：不再等待未提交项，已在下载的项尽量写完
@@ -649,6 +694,34 @@ def me():
     return {"initialized": _initialized(), "auth_required": _initialized()}
 
 
+class CookieIn(BaseModel):
+    cookie: str = ""
+
+
+@app.get("/api/cookies")
+def list_cookies():
+    """返回可配置 Cookie 的平台元数据与各平台是否已填（不回显敏感值）。"""
+    filled = cookie_store.status()
+    return {"platforms": [{**p, "filled": filled.get(p["key"], False)}
+                          for p in platforms.public_platforms()]}
+
+
+@app.put("/api/cookies/{key}")
+def upsert_cookie(key: str, body: CookieIn):
+    if not any(p["key"] == key for p in platforms.PLATFORMS):
+        return JSONResponse({"error": "未知平台"}, status_code=404)
+    cookie_store.save(key, body.cookie)
+    return {"ok": True, "filled": bool(body.cookie.strip())}
+
+
+@app.delete("/api/cookies/{key}")
+def remove_cookie(key: str):
+    if not any(p["key"] == key for p in platforms.PLATFORMS):
+        return JSONResponse({"error": "未知平台"}, status_code=404)
+    cookie_store.delete(key)
+    return {"ok": True}
+
+
 @app.post("/api/setup")
 def setup(body: SetupIn):
     if _initialized():
@@ -695,6 +768,15 @@ def change_password(body: ChangePasswordIn, request: Request):
     # 改密后清空所有会话，强制重新登录
     _save_auth({"salt": salt, "hash": _hash_password(body.new_password, salt), "sessions": []})
     return {"ok": True}
+
+
+def _home_slug(url: str) -> str:
+    """从起始主页 URL 取稳定的归档目录名：路径最后一段，无路径用域名兜底。"""
+    p = urlparse(url)
+    parts = [x for x in p.path.strip("/").split("/") if x]
+    slug = parts[-1] if parts else p.netloc
+    slug = re.sub(r'[\\/:*?"<>|\s]+', "_", slug).strip("._")
+    return slug[:40] or p.netloc
 
 
 def _normalize_start(raw: str) -> str:
