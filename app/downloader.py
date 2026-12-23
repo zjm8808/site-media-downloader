@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import mimetypes
 import os
@@ -261,19 +262,22 @@ def download_one(url: str, dest_dir: str, index: int,
                  index_start: int = 1,
                  overwrite: bool = False, referer: str | None = None,
                  proxy: str = "", folder: str = "",
-                 dir_mode: str = "title") -> None:
+                 dir_mode: str = "bucket") -> None:
     """下载单个媒体文件；不满足尺寸/大小/类型阈值则丢弃并回调 filtered。
 
     dir_mode 决定二级目录：
-      - title：按页面标题建二级目录（默认旧行为）
-      - home：归入域名下统一归档目录（folder 为主页 slug）
+      - bucket：按文件名 MD5 前两位 hex 分 256 个桶（默认，单桶文件少、不卡）
       - flat：完全平铺，文件直接落在域名一层，不建二级文件夹
+      - home：归入域名下统一归档目录（folder 为主页 slug）
+      - title：按页面标题建二级目录
     on_item(url, path, size, status, error, width, height, title)
     """
     if dir_mode == "flat":
         folder_name = ""
     elif dir_mode == "home":
         folder_name = safe_folder(folder, url)
+    elif dir_mode == "bucket":
+        folder_name = None  # 文件名生成后按 MD5 前两位定桶
     else:
         folder_name = safe_folder(title, url)
     if folder_name:
@@ -323,6 +327,9 @@ def download_one(url: str, dest_dir: str, index: int,
         name = _safe_name(url, index, content_type, title=title,
                           name_prefix=name_prefix, name_template=name_template,
                           index_start=index_start)
+        if dir_mode == "bucket":
+            folder_name = hashlib.md5(name.encode("utf-8")).hexdigest()[:2]
+            host_dir = os.path.join(dest_dir, domain, folder_name)
         path = os.path.join(host_dir, name)
 
         if os.path.exists(path) and os.path.getsize(path) > 0 and not overwrite:
