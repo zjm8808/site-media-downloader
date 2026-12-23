@@ -260,15 +260,26 @@ def download_one(url: str, dest_dir: str, index: int,
                  name_prefix: str = "", name_template: str = "original",
                  index_start: int = 1,
                  overwrite: bool = False, referer: str | None = None,
-                 proxy: str = "", folder: str = "") -> None:
+                 proxy: str = "", folder: str = "",
+                 dir_mode: str = "title") -> None:
     """下载单个媒体文件；不满足尺寸/大小/类型阈值则丢弃并回调 filtered。
 
-    folder 非空时，该资源归入域名下的统一归档目录（按主页归档）；
-    为空时沿用页面标题作为文件夹名（默认行为）。
+    dir_mode 决定二级目录：
+      - title：按页面标题建二级目录（默认旧行为）
+      - home：归入域名下统一归档目录（folder 为主页 slug）
+      - flat：完全平铺，文件直接落在域名一层，不建二级文件夹
     on_item(url, path, size, status, error, width, height, title)
     """
-    folder_name = safe_folder(folder or title, url)
-    host_dir = os.path.join(dest_dir, domain, folder_name)
+    if dir_mode == "flat":
+        folder_name = ""
+    elif dir_mode == "home":
+        folder_name = safe_folder(folder, url)
+    else:
+        folder_name = safe_folder(title, url)
+    if folder_name:
+        host_dir = os.path.join(dest_dir, domain, folder_name)
+    else:
+        host_dir = os.path.join(dest_dir, domain)
     # Referer 优先用来源页面地址；缺失时回退资源直链本身，兼容校验域名的防盗链站点
     headers = config.media_headers(referer)
     headers["Referer"] = referer or url
