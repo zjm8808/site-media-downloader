@@ -27,4 +27,5 @@ EXPOSE 8090
 
 # host 网络模式：容器共享宿主机网络栈，可走宿主机 IPv6 出站（bridge 默认无 IPv6，
 # 到部分 Cloudflare 图库的 IPv4 路径在 TLS 层被重置）。端口直接监听宿主机 8090。
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8090"]
+# 双栈在 main.py 的 __main__ 入口建 IPv4 + IPv6 两个 socket（uvicorn --host 单值不支持双绑）。
+CMD ["python", "-m", "app.main"]
