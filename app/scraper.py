@@ -90,11 +90,30 @@ def same_domain(a: str, b: str) -> bool:
     return _registered(ha) == _registered(hb)
 
 
+# 已知视频 CDN 主机（无扩展名直链时兜底判为视频）
+_VIDEO_HOST_KEYS = (
+    "snssdk.com", "douyinvod.com", "kuaishou.com", "gifshow.com",
+    "xhscdn.com", "bilivideo.com", "googlevideo.com", "tiktokv.com", "tiktokcdn.com",
+)
+# 视频播放接口路径关键词（playwm=水印播放、play=播放、aweme=抖音作品等）
+_VIDEO_PATH_KEYS = (
+    "/playwm", "/play/", "/aweme/", "/video/", "/media/", "/dv/", "/media/video",
+)
+
+
 def guess_type(url: str) -> str | None:
     ext = os.path.splitext(urlparse(url).path.lower())[1].lstrip(".")
     if ext in config.IMAGE_EXT:
         return "image"
     if ext in config.VIDEO_EXT:
+        return "video"
+    # 无扩展名的视频播放接口 / 已知视频 CDN：按路径关键词兜底判为视频
+    parsed = urlparse(url)
+    path = parsed.path.lower()
+    if any(k in path for k in _VIDEO_PATH_KEYS):
+        return "video"
+    host = parsed.netloc.lower()
+    if any(host == h or host.endswith("." + h) for h in _VIDEO_HOST_KEYS):
         return "video"
     return None
 
@@ -283,6 +302,8 @@ class ScrapeResult:
         # url -> {"type": "image"|"video", "title": 所属页面标题}
         self.media: dict[str, dict] = {}
         self.errors: list[str] = []
+        # 起始主页（首页）标题：用于把同一博主/主页的全部资源归档到同一目录
+        self.home_title: str = ""
 
 
 def crawl(start_url: str, max_depth: int, max_pages: int,
