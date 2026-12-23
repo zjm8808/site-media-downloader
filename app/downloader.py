@@ -197,13 +197,15 @@ def download_one(url: str, dest_dir: str, index: int,
                  name_prefix: str = "", name_template: str = "original",
                  index_start: int = 1,
                  overwrite: bool = False, referer: str | None = None,
-                 proxy: str = "") -> None:
+                 proxy: str = "", folder: str = "") -> None:
     """下载单个媒体文件；不满足尺寸/大小/类型阈值则丢弃并回调 filtered。
 
+    folder 非空时，该资源归入域名下的统一归档目录（按主页归档）；
+    为空时沿用页面标题作为文件夹名（默认行为）。
     on_item(url, path, size, status, error, width, height, title)
     """
-    folder = safe_folder(title, url)
-    host_dir = os.path.join(dest_dir, domain, folder)
+    folder_name = safe_folder(folder or title, url)
+    host_dir = os.path.join(dest_dir, domain, folder_name)
     # Referer 优先用来源页面地址；缺失时回退资源直链本身，兼容校验域名的防盗链站点
     headers = config.media_headers(referer)
     headers["Referer"] = referer or url
