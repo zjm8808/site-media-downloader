@@ -595,6 +595,10 @@ def _run_task(task_id: str) -> None:
             if downloader.is_downloaded(domain, p_url):
                 site_state.remove_pending(state_dir, [p_url])
                 continue
+            # 旧遗留队列复核：黑名单 / 裸域名碎片 / 类型已无法识别的条目直接清出，不计入失败
+            if scraper._is_blocked(p_url) or scraper._is_orphan_root(p_url) or scraper.guess_type(p_url) is None:
+                site_state.remove_pending(state_dir, [p_url])
+                continue
             _submit(p_url, p_meta.get("type", "image"),
                     p_meta.get("title", ""), p_meta.get("referer"))
 
@@ -668,6 +672,10 @@ def _run_task(task_id: str) -> None:
                 site_state.clear_pending_cache(sd)
             except Exception:  # noqa: BLE001
                 pass
+        try:
+            downloader.flush_registry()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             _after_task(task)
         except Exception as exc:  # noqa: BLE001
