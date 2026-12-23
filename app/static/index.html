@@ -236,6 +236,28 @@
           </div>
 
           <div class="group">
+            <div class="group-title">站点登录 Cookie（需登录的平台填写，仅存本机下载卷）</div>
+            <p class="tip" style="margin:6px 0 0;">在对应平台网页版登录后，F12 → Network 任选请求 → 复制请求头整段 Cookie；凭证不回显、仅用于本机抓取。</p>
+            <div class="row" style="margin-top:12px;">
+              <div class="field grow">
+                <label>平台</label>
+                <select id="cookie-platform"></select>
+              </div>
+            </div>
+            <div class="field" style="margin-top:10px;">
+              <label>Cookie 串（已保存时留空表示不修改；清除请点“清除该平台”）</label>
+              <textarea id="cookie-value" rows="3" class="batch-textarea"
+                placeholder="a=1; b=2; c=3; …"></textarea>
+            </div>
+            <div class="row" style="margin-top:10px;">
+              <button type="button" id="cookie-save">保存 Cookie</button>
+              <button type="button" class="secondary" id="cookie-clear">清除该平台</button>
+              <span class="muted" id="cookie-status"></span>
+            </div>
+            <div class="muted" id="cookie-note" style="font-size:12px;margin-top:6px;"></div>
+          </div>
+
+          <div class="group">
             <div class="toolbar">
               <div class="group-title" style="margin-bottom:0;">RSS 订阅自动下载</div>
               <span class="grow"></span>
@@ -310,6 +332,7 @@
           <div class="checks">
             <label><input type="radio" name="download_mode" value="incremental" checked> 仅下载更新（按记录跳过已下载）</label>
             <label><input type="radio" name="download_mode" value="overwrite"> 全部重下（覆盖已有）</label>
+            <label><input type="checkbox" id="archive_home"> 按主页归档（全部资源存到同一目录）</label>
           </div>
         </div>
 
@@ -446,6 +469,7 @@ function saveForm() {
     FORM_TEXT_IDS.forEach(id => { const el = $(id); if (el) data[id] = el.value; });
     data.types = [...document.querySelectorAll('input[name=types]:checked')].map(i => i.value);
     data.mode = document.querySelector('input[name=download_mode]:checked')?.value || "incremental";
+    data.archive_home = $("archive_home").checked;
     localStorage.setItem(FORM_KEY, JSON.stringify(data));
   } catch (e) { /* 忽略存储异常 */ }
 }
@@ -460,6 +484,9 @@ function restoreForm() {
   if (data.mode) {
     const r = document.querySelector(`input[name=download_mode][value="${data.mode}"]`);
     if (r) r.checked = true;
+  }
+  if (data.archive_home != null) {
+    $("archive_home").checked = !!data.archive_home;
   }
   updateBatchCount();
 }
@@ -548,6 +575,7 @@ async function init() {
   restoreNote();
   loadHistory();
   loadFeeds();
+  loadCookies();
   loadCollectProviders();
   restoreRunningTask();
 }
@@ -687,7 +715,8 @@ function collectSettings() {
     index_start: +$("index_start").value,
     proxy: $("proxy").value.trim(),
     types,
-    mode
+    mode,
+    archive_home: $("archive_home").checked
   };
 }
 
@@ -1018,6 +1047,73 @@ async function redownload(record) {
 }
 
 // --------------------------------------------------------------------------- #
+// 站点登录 Cookie
+// --------------------------------------------------------------------------- #
+
+let cookiePlatforms = [];
+
+async function loadCookies() {
+  try {
+    const resp = await apiFetch("/api/cookies");
+    const data = await resp.json();
+    cookiePlatforms = data.platforms || [];
+    const sel = $("cookie-platform");
+    const prev = sel.value;
+    sel.innerHTML = "";
+    cookiePlatforms.forEach(p => {
+      const opt = document.createElement("option");
+      opt.value = p.key;
+      opt.textContent = p.label + (p.filled ? "（已填）" : "");
+      sel.appendChild(opt);
+    });
+    if (prev && cookiePlatforms.some(p => p.key === prev)) sel.value = prev;
+    syncCookiePanel();
+  } catch (e) { if (e.message !== "unauthorized") console.error("cookies", e); }
+}
+
+function currentCookiePlatform() {
+  const key = $("cookie-platform").value;
+  return cookiePlatforms.find(p => p.key === key) || null;
+}
+
+function syncCookiePanel() {
+  const p = currentCookiePlatform();
+  if (!p) { $("cookie-status").textContent = ""; $("cookie-note").textContent = ""; return; }
+  $("cookie-status").textContent = p.filled ? "已保存登录 Cookie" : "未填写（该平台将以访客态访问）";
+  $("cookie-note").textContent = p.note || "";
+  $("cookie-value").value = "";
+}
+
+async function saveCookie() {
+  const p = currentCookiePlatform();
+  if (!p) return;
+  const cookie = $("cookie-value").value.trim();
+  try {
+    const resp = await apiFetch(`/api/cookies/${p.key}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cookie })
+    });
+    const data = await resp.json();
+    if (!resp.ok) { alert(data.error || "保存失败"); return; }
+    await loadCookies();
+    $("cookie-platform").value = p.key;
+    syncCookiePanel();
+  } catch (e) { if (e.message !== "unauthorized") alert("保存失败：" + e.message); }
+}
+
+async function clearCookie() {
+  const p = currentCookiePlatform();
+  if (!p) return;
+  if (!confirm(`清除 ${p.label} 的已保存 Cookie？`)) return;
+  try {
+    await apiFetch(`/api/cookies/${p.key}`, { method: "DELETE" });
+    await loadCookies();
+    $("cookie-platform").value = p.key;
+    syncCookiePanel();
+  } catch (e) { if (e.message !== "unauthorized") alert("清除失败：" + e.message); }
+}
+
+// --------------------------------------------------------------------------- #
 // RSS 订阅
 // --------------------------------------------------------------------------- #
 
@@ -1180,6 +1276,10 @@ $("task-form").addEventListener("change", saveForm);
 
 $("rss-add").addEventListener("click", addFeed);
 $("rss-refresh").addEventListener("click", loadFeeds);
+
+$("cookie-platform").addEventListener("change", syncCookiePanel);
+$("cookie-save").addEventListener("click", saveCookie);
+$("cookie-clear").addEventListener("click", clearCookie);
 
 // --------------------------------------------------------------------------- #
 // 关键词网址采集
