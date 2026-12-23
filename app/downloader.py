@@ -18,10 +18,34 @@ _INVALID_CHARS = re.compile(r'[\\/:*?"<>|\r\n]+')
 _SAFE_HOST = re.compile(r"[^\w.-]+")
 _WS = re.compile(r"\s+")
 
+# 线程局部会话：同一下载线程内复用 keep-alive 连接，避免每张小图重做 TCP/TLS 握手；
+# Session 不跨线程共享，规避连接池竞争。代理变更时重建会话。
+_thread_local = threading.local()
+
+
+def _get_session(proxy: str) -> requests.Session:
+    cached = getattr(_thread_local, "session", None)
+    if cached is not None and getattr(_thread_local, "proxy", None) == proxy:
+        return cached
+    if cached is not None:
+        try:
+            cached.close()
+        except Exception:  # noqa: BLE001
+            pass
+    sess = requests.Session()
+    if proxy:
+        sess.proxies = {"http": proxy, "https": proxy}
+    _thread_local.session = sess
+    _thread_local.proxy = proxy
+    return sess
+
 # 已下载资源清单（URL 级持久化日志）：按站点分目录存放，每个站点根目录一份；
 # 二次任务自动比对本站清单，跳过已下载项目。
 _registry_lock = threading.Lock()
 _registry_cache: dict[str, dict] = {}
+# 批量落盘：dirty 为有待写回清单的站点；unsaved 为各站点距上次落盘新增条数
+_dirty: set[str] = set()
+_unsaved: dict[str, int] = {}
 
 
 def _registry_path(domain: str) -> str:
@@ -48,13 +72,23 @@ def _save_registry(domain: str, reg: dict) -> None:
     os.makedirs(os.path.dirname(_registry_path(domain)), exist_ok=True)
     tmp = _registry_path(domain) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(reg, fh, ensure_ascii=False, indent=2)
+        json.dump(reg, fh, ensure_ascii=False, separators=(",", ":"))
     os.replace(tmp, _registry_path(domain))
 
 
 def is_downloaded(domain: str, url: str) -> bool:
     with _registry_lock:
         return url in _load_registry(domain).get("urls", {})
+
+
+def _persist(domain: str) -> None:
+    """把某站点清单写回磁盘（调用方须持有 _registry_lock）。"""
+    reg = _registry_cache.get(domain)
+    if reg is None:
+        return
+    _save_registry(domain, reg)
+    _unsaved[domain] = 0
+    _dirty.discard(domain)
 
 
 def mark_downloaded(domain: str, url: str, rel: str, size: int, title: str) -> None:
@@ -66,13 +100,42 @@ def mark_downloaded(domain: str, url: str, rel: str, size: int, title: str) -> N
             "title": title,
             "ts": datetime.datetime.now().isoformat(timespec="seconds"),
         }
-        _save_registry(domain, reg)
+        _dirty.add(domain)
+        _unsaved[domain] = _unsaved.get(domain, 0) + 1
+        # 累积到阈值立即落盘一次；其余由后台定时线程与任务结束 flush 兜底
+        if _unsaved[domain] >= config.REGISTRY_FLUSH_THRESHOLD:
+            _persist(domain)
+
+
+def flush_registry(domain: str | None = None) -> None:
+    """把待写回清单落盘；domain 为空刷全部。任务结束 / 停止时调用以防丢失。"""
+    with _registry_lock:
+        targets = [domain] if domain else list(_dirty)
+        for d in targets:
+            try:
+                _persist(d)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def clear_registry(domain: str) -> None:
     """删除站点后清空其内存清单缓存，避免下次下载误跳过。"""
     with _registry_lock:
         _registry_cache.pop(domain, None)
+        _dirty.discard(domain)
+        _unsaved.pop(domain, None)
+
+
+def _registry_flush_loop() -> None:
+    while True:
+        time.sleep(config.REGISTRY_FLUSH_INTERVAL)
+        try:
+            flush_registry()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+threading.Thread(target=_registry_flush_loop, daemon=True).start()
 
 
 def _cleanup_empty_dirs(host_dir: str) -> None:
@@ -222,12 +285,8 @@ def download_one(url: str, dest_dir: str, index: int,
                 None, None, title)
         return
 
-    # 每个下载任务使用独立会话：requests.Session 非线程安全，
-    # 多线程共享同一连接池会引发连接竞争 / 响应错乱 / 空体。
-    session = requests.Session()
-    if proxy:
-        # 任务级代理优先；未填则会话默认读 HTTP_PROXY/HTTPS_PROXY 环境变量
-        session.proxies = {"http": proxy, "https": proxy}
+    # 线程局部会话复用 keep-alive 连接；代理变更时由 _get_session 重建
+    session = _get_session(proxy)
     resp = None
     try:
         resp, fatal = _fetch_with_retry(session, url, headers)
@@ -348,4 +407,3 @@ def download_one(url: str, dest_dir: str, index: int,
                 resp.close()
             except Exception:  # noqa: BLE001
                 pass
-        session.close()
