@@ -7,6 +7,10 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+# ffmpeg：yt-dlp 合并音视频分离流所需；yt-dlp 由 requirements 安装
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 # 使用清华源加速 pip 安装
 RUN pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
