@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import re
-from urllib.parse import urljoin, urlparse, urldefrag
+from urllib.parse import urljoin, urlparse, urldefrag, parse_qs
 
 import requests
 from bs4 import BeautifulSoup
@@ -95,10 +95,24 @@ _VIDEO_HOST_KEYS = (
     "snssdk.com", "douyinvod.com", "kuaishou.com", "gifshow.com",
     "xhscdn.com", "bilivideo.com", "googlevideo.com", "tiktokv.com", "tiktokcdn.com",
 )
+# 已知图片 CDN 主机（直链常无路径扩展名，格式在查询参数或路径段里，兜底判为图片）
+_IMAGE_HOST_KEYS = (
+    "qpic.cn",  # 微信 mmbiz / mmecoa / mpcdn 等图床
+)
 # 视频播放接口路径关键词（playwm=水印播放、play=播放、aweme=抖音作品等）
 _VIDEO_PATH_KEYS = (
     "/playwm", "/play/", "/aweme/", "/video/", "/media/", "/dv/", "/media/video",
 )
+
+
+def _query_format(url: str) -> str:
+    """从查询参数 wx_fmt / fmt / format 取媒体格式后缀（小写），无则返回空串。"""
+    q = parse_qs(urlparse(url).query)
+    for key in ("wx_fmt", "fmt", "format"):
+        val = (q.get(key) or [""])[0].lower().lstrip(".")
+        if val:
+            return val
+    return ""
 
 
 def guess_type(url: str) -> str | None:
@@ -106,6 +120,12 @@ def guess_type(url: str) -> str | None:
     if ext in config.IMAGE_EXT:
         return "image"
     if ext in config.VIDEO_EXT:
+        return "video"
+    # 查询参数携带格式（微信 wx_fmt=jpg 等），路径无扩展名时据此判断
+    fmt = _query_format(url)
+    if fmt in config.IMAGE_EXT:
+        return "image"
+    if fmt in config.VIDEO_EXT:
         return "video"
     # 无扩展名的视频播放接口 / 已知视频 CDN：按路径关键词兜底判为视频
     parsed = urlparse(url)
@@ -115,6 +135,9 @@ def guess_type(url: str) -> str | None:
     host = parsed.netloc.lower()
     if any(host == h or host.endswith("." + h) for h in _VIDEO_HOST_KEYS):
         return "video"
+    # 已知图片 CDN 兜底：直链无扩展名也按图片处理
+    if any(host == h or host.endswith("." + h) for h in _IMAGE_HOST_KEYS):
+        return "image"
     return None
 
 
@@ -131,12 +154,20 @@ def _is_blocked(url: str) -> bool:
     return False
 
 
+def _is_orphan_root(url: str) -> bool:
+    """裸主机根路径碎片：无路径、无查询参数（脚本误提取的域名，非真实媒体直链）。"""
+    parsed = urlparse(url)
+    return parsed.path in ("", "/") and not parsed.query
+
+
 def _add_media(found: dict[str, str], base_url: str, raw: str | None) -> None:
     if not raw:
         return
     raw = _upgrade_to_original(raw)
     url = _norm(urljoin(base_url, raw))
     if not url.startswith("http"):
+        return
+    if _is_orphan_root(url):
         return
     if _is_blocked(url):
         return
