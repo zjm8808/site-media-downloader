@@ -6,8 +6,8 @@
   <title>站点媒体批量下载器</title>
   <style>
     :root {
-      --bg: #f3f5f9; --card: #fff; --border: #e7eaf0; --text: #1f2937;
-      --muted: #6b7280; --primary: #2563eb; --ok: #16a34a; --err: #dc2626;
+      --bg: #f3f5f9; --card: #fff; --border: #e7eaf0; --text: #1f2937,
+      --muted: #6b7280; --primary: #2563eb; --ok: #16a34a; --err: #dc2626,
       --radius: 12px; --shadow: 0 1px 3px rgba(16,24,40,.08);
     }
     * { box-sizing: border-box; }
@@ -81,12 +81,14 @@
     .history-toggle.open .arrow { transform: rotate(180deg); }
     /* 历史记录表格：固定列宽，长 URL 截断，按钮横排，避免整表过宽 */
     .hist-table { table-layout: fixed; }
-    .hist-table th, .hist-table td { padding: 8px 6px; }
-    .hist-table .h-time { width: 92px; white-space: nowrap; }
+    .hist-table th, .hist-table td { padding: 8px 6px; vertical-align: top; line-height: 1.4; }
+    .hist-table .h-time { width: 132px; white-space: nowrap; }
+    .hist-table .h-site a { display: block; margin-bottom: 3px; }
     .hist-table .h-site a, .hist-table .h-site .muted {
-      display: block; max-width: 100%; overflow: hidden;
+      max-width: 100%; overflow: hidden;
       text-overflow: ellipsis; white-space: nowrap;
     }
+    .hist-table .h-site .muted { display: block; font-size: 12px; }
     .hist-table .h-num { width: 54px; text-align: center; white-space: nowrap; }
     .hist-table .h-status { width: 62px; white-space: nowrap; }
     .hist-table .h-op { width: 118px; white-space: nowrap; }
