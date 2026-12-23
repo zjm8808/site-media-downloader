@@ -1,6 +1,6 @@
 import os
 
-APP_VERSION = "1.10.2"
+APP_VERSION = "1.10.3"
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/data/downloads")
 
 DEFAULT_MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "3"))
@@ -57,9 +57,9 @@ USER_AGENT = (
 # 仅带 UA 或缺这些头会按 ua-forbidden 直接返回 403，需补齐真实浏览器指纹。
 BROWSER_HINTS = {
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-    "Sec-Ch-Ua": '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
+    "Sec-Ch-Ua": "\"Not_A Brand\";v=8, \"Chromium\";v=120, \"Google Chrome\";v=120",
     "Sec-Ch-Ua-Mobile": "?0",
-    "Sec-Ch-Ua-Platform": '"Windows"',
+    "Sec-Ch-Ua-Platform": "\"Windows\"",
 }
 
 
