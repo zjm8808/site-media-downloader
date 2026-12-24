@@ -81,7 +81,7 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
         page = context.new_page()
 
         try:
-            while queue and len(visited) < max_pages and not _stopped():
+            while queue and (max_pages <= 0 or len(visited) < max_pages) and not _stopped():
                 url, depth = queue.pop(0)
                 if url in visited:
                     continue

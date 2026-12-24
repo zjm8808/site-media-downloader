@@ -347,7 +347,7 @@ def crawl(start_url: str, max_depth: int, max_pages: int,
     headers = config.page_headers()
 
     while queue:
-        if len(visited) >= max_pages:
+        if max_pages > 0 and len(visited) >= max_pages:
             break
         url, depth = queue.pop(0)
         if url in visited:
