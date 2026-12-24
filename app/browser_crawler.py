@@ -42,6 +42,13 @@ def crawl_browser(start_url: str, max_depth: int, max_pages: int,
     # 断点续抓：优先恢复磁盘上的已访问页面与待抓队列；无记录时从起始页新建
     if state_dir:
         visited, restored_queue = site_state.load_state(state_dir)
+        if not restored_queue and visited:
+            # 待抓队列已空、但已访问记录非空：说明上一次整站已遍历完成（队列耗尽后被清空）。
+            # 本次是新发起的任务，应重新从起始页 BFS，以便发现新增页面/新内容；
+            # 媒体是否重复下载由下载层清单+文件存在性判重跳过，不会重复落盘。
+            # 只有待抓队列仍非空（上次中途中断）时才恢复续抓，接着未访问的页面继续。
+            visited = set()
+            restored_queue = []
         queue: list[tuple[str, int]] = [(u, d) for u, d in restored_queue]
         if not queue and not visited:
             queue = [(start_url, 0)]
