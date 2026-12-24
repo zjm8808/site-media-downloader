@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.requests import Request
 
-from . import browser_crawler, collector, config, cookie_store, downloader, feeds, platforms, scraper, site_state, ydlp
+from . import browser_crawler, collector, config, cookie_store, downloader, feeds, note_store, platforms, scraper, settings_store, site_state, ydlp
 
 app = FastAPI(title="Site Media Downloader", version=config.APP_VERSION)
 
@@ -155,6 +155,13 @@ def _record_history(task: dict) -> None:
     with tasks_lock:
         history = _load_history()
         history = [r for r in history if r.get("id") != task["id"]]
+        # 同站点链式累计：取该域名最近一条历史，把其累计值叠加到本次快照上。
+        # 只沿最近一条累加，避免把多条旧记录重复相加造成二次膨胀。
+        stat_keys = ("media_total", "ok", "skipped", "filtered", "failed")
+        prior = next((r for r in reversed(history) if r.get("domain") == record["domain"]), None)
+        if prior:
+            for k in stat_keys:
+                record[k] = int(record.get(k, 0) or 0) + int(prior.get(k, 0) or 0)
         history.append(record)
         _save_history(history)
 
@@ -232,7 +239,7 @@ def _new_task(url: str, body: TaskCreate) -> dict:
         "status": "pending",
         "url": url,
         "max_depth": body.max_depth or config.DEFAULT_MAX_DEPTH,
-        "max_pages": body.max_pages or config.DEFAULT_MAX_PAGES,
+        "max_pages": body.max_pages if body.max_pages is not None else config.DEFAULT_MAX_PAGES,
         "concurrency": body.concurrency or config.DEFAULT_CONCURRENCY,
         "types": body.types,
         "mode": mode,
@@ -738,6 +745,38 @@ def remove_cookie(key: str):
     if not any(p["key"] == key for p in platforms.PLATFORMS):
         return JSONResponse({"error": "未知平台"}, status_code=404)
     cookie_store.delete(key)
+    return {"ok": True}
+
+
+class NoteIn(BaseModel):
+    text: str = ""
+
+
+@app.get("/api/note")
+def get_note():
+    """返回记事本正文（存于服务器下载卷，多设备共享同一份）。"""
+    return {"text": note_store.get()}
+
+
+@app.put("/api/note")
+def save_note(body: NoteIn):
+    note_store.save(body.text)
+    return {"ok": True}
+
+
+class SettingsIn(BaseModel):
+    settings: dict = {}
+
+
+@app.get("/api/settings")
+def get_settings():
+    """返回表单偏好设置（存于服务器下载卷，多设备共享同一份）。"""
+    return {"settings": settings_store.get_all()}
+
+
+@app.put("/api/settings")
+def save_settings(body: SettingsIn):
+    settings_store.save(body.settings)
     return {"ok": True}
 
 
