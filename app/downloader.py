@@ -8,7 +8,7 @@ import os
 import re
 import threading
 import time
-from urllib.parse import urlparse
+from urllib.parse import urlparse, quote, urlunparse
 
 import requests
 from PIL import Image
@@ -149,6 +149,36 @@ def _cleanup_empty_dirs(host_dir: str) -> None:
             pass
 
 
+def _safe_header_value(value: str) -> str:
+    """请求头值须 latin-1 可编码；未编码的中文页面 URL 按 URL 规则百分号编码，
+    避免 requests 准备请求头时报 UnicodeEncodeError。"""
+    if not value:
+        return ""
+    try:
+        value.encode("latin-1")
+        return value
+    except UnicodeEncodeError:
+        return quote(value, safe="/:?&=%#.,;+@!~$()*'")
+
+
+def _safe_url(url: str) -> str:
+    """规范化直链：把路径/查询里未百分号编码的非 ASCII 字符编码进 URL。"""
+    if not url:
+        return url
+    try:
+        url.encode("latin-1")
+        return url
+    except UnicodeEncodeError:
+        p = urlparse(url)
+        return urlunparse((
+            p.scheme, p.netloc,
+            quote(p.path, safe="/%"),
+            quote(p.params, safe=";"),
+            quote(p.query, safe="=&%"),
+            p.fragment,
+        ))
+
+
 def _safe_host(url: str) -> str:
     return _SAFE_HOST.sub("_", urlparse(url).netloc)[:60]
 
@@ -186,7 +216,6 @@ def _safe_name(url: str, index: int, content_type: str | None, *,
     if name_template == "prefix" and prefix:
         return f"{prefix}_{seq:05d}_{stem}{ext}"
     return f"{seq:05d}_{host}_{stem}{ext}"
-
 
 # 连接类偶发错误：握手被重置、断流、超时、TLS 异常，可重试
 _RETRYABLE_NET = (
@@ -272,6 +301,8 @@ def download_one(url: str, dest_dir: str, index: int,
       - home：归入域名下统一归档目录（folder 为主页 slug）
     on_item(url, path, size, status, error, width, height, title)
     """
+    # 规范化直链：未编码的中文等非 ASCII 字符先百分号编码，避免请求/编码报错
+    url = _safe_url(url)
     if dir_mode == "flat":
         folder_name = ""
     elif dir_mode == "home":
@@ -285,8 +316,9 @@ def download_one(url: str, dest_dir: str, index: int,
     else:
         host_dir = os.path.join(dest_dir, domain)
     # Referer 优先用来源页面地址；缺失时回退资源直链本身，兼容校验域名的防盗链站点
-    headers = config.media_headers(referer)
-    headers["Referer"] = referer or url
+    safe_referer = _safe_header_value(referer or "")
+    headers = config.media_headers(safe_referer)
+    headers["Referer"] = safe_referer or url
 
     exclude = {e.lower().lstrip(".") for e in (exclude_exts or [])}
     url_ext = _ext_of(url, None)
