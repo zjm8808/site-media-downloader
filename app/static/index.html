@@ -6,8 +6,8 @@
   <title>站点媒体批量下载器</title>
   <style>
     :root {
-      --bg: #f3f5f9; --card: #fff; --border: #e7eaf0; --text: #1f2937,
-      --muted: #6b7280; --primary: #2563eb; --ok: #16a34a; --err: #dc2626,
+      --bg: #f3f5f9; --card: #fff; --border: #e7eaf0; --text: #1f2937;
+      --muted: #6b7280; --primary: #2563eb; --ok: #16a34a; --err: #dc2626;
       --radius: 12px; --shadow: 0 1px 3px rgba(16,24,40,.08);
     }
     * { box-sizing: border-box; }
@@ -93,6 +93,15 @@
     .hist-table .h-status { width: 62px; white-space: nowrap; }
     .hist-table .h-op { width: 118px; white-space: nowrap; }
     .hist-table .h-op button { padding: 4px 8px; font-size: 12px; margin-right: 6px; }
+    .hist-table .group-name { display: flex; align-items: center; gap: 6px; }
+    .hist-table .hist-arrow { display: inline-block; width: 14px; color: var(--muted); transition: transform .15s; }
+    .hist-table .hist-arrow.open { transform: rotate(90deg); }
+    .hist-table .hist-group { cursor: pointer; }
+    .hist-table .hist-group:hover { background: #f1f5f9; }
+    .hist-table .hist-badge { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 7px; white-space: nowrap; }
+    .hist-table .hist-child td { background: #fafbfc; }
+    .hist-table .hist-child .h-site { padding-left: 26px; }
+    .hist-table .hist-child .muted { font-size: 12px; }
     .auth-box { max-width: 380px; margin: 80px auto 0; }
     .auth-box input[type=password] { width: 100%; }
     .auth-err { color: var(--err); font-size: 13px; margin-top: 8px; min-height: 18px; }
@@ -177,7 +186,7 @@
         </div>
         <div class="grid compact" style="margin-top:14px;">
           <div class="field"><label>抓取深度</label><input type="number" id="max_depth" value="3" min="1" max="30"></div>
-          <div class="field"><label>最多页面</label><input type="number" id="max_pages" value="200" min="1" max="1000000"></div>
+          <div class="field"><label>最多页面（0=不限）</label><input type="number" id="max_pages" value="200" min="0" placeholder="200"></div>
           <div class="field"><label>下载并发</label><input type="number" id="concurrency" value="8" min="1" max="32"></div>
           <div class="field"><label>最小宽(px)</label><input type="number" id="min_width" value="300" min="0"></div>
           <div class="field"><label>最小高(px)</label><input type="number" id="min_height" value="300" min="0"></div>
@@ -330,7 +339,7 @@
 
           <div class="group">
             <div class="group-title">记事本</div>
-            <p class="tip" style="margin:0 0 6px;">随手记的备注、网址或待办；内容自动保存在本机浏览器，刷新 / 重开页面不丢失。</p>
+            <p class="tip" style="margin:0 0 6px;">随手记的备注、网址或待办；正文保存在服务器，手机 / 电脑等多设备自动同步，刷新不丢失。</p>
             <textarea id="note" rows="6" class="batch-textarea note-textarea"
               placeholder="在这里记录备注、站点网址、待下载清单……"></textarea>
             <div class="note-foot">
@@ -339,6 +348,7 @@
               <button type="button" class="secondary" id="note-clear">清空记事本</button>
             </div>
           </div>
+
         </div>
 
         <div class="group">
@@ -485,20 +495,16 @@ const FORM_TEXT_IDS = ["url", "max_depth", "max_pages", "concurrency", "min_widt
   "include_keywords", "exclude_keywords", "name_prefix", "name_template", "index_start",
   "proxy", "batch_urls", "dir_mode"];
 
-function saveForm() {
-  try {
-    const data = {};
-    FORM_TEXT_IDS.forEach(id => { const el = $(id); if (el) data[id] = el.value; });
-    data.types = [...document.querySelectorAll('input[name=types]:checked')].map(i => i.value);
-    data.mode = document.querySelector('input[name=download_mode]:checked')?.value || "incremental";
-    data.dir_mode = $("dir_mode").value;
-    localStorage.setItem(FORM_KEY, JSON.stringify(data));
-  } catch (e) { /* 忽略存储异常 */ }
+function collectFormData() {
+  const data = {};
+  FORM_TEXT_IDS.forEach(id => { const el = $(id); if (el) data[id] = el.value; });
+  data.types = [...document.querySelectorAll('input[name=types]:checked')].map(i => i.value);
+  data.mode = document.querySelector('input[name=download_mode]:checked')?.value || "incremental";
+  data.dir_mode = $("dir_mode").value;
+  return data;
 }
 
-function restoreForm() {
-  let data = {};
-  try { data = JSON.parse(localStorage.getItem(FORM_KEY) || "{}"); } catch (e) { data = {}; }
+function applyForm(data) {
   FORM_TEXT_IDS.forEach(id => { const el = $(id); if (el && data[id] != null) el.value = data[id]; });
   if (Array.isArray(data.types)) {
     document.querySelectorAll('input[name=types]').forEach(cb => { cb.checked = data.types.includes(cb.value); });
@@ -510,20 +516,87 @@ function restoreForm() {
   updateBatchCount();
 }
 
-// 记事本：独立于下载参数，内容自动存本机浏览器，刷新回填
+let formTimer = null;
+
+async function loadSettings() {
+  let local = {};
+  try { local = JSON.parse(localStorage.getItem(FORM_KEY) || "{}"); } catch (e) { local = {}; }
+  try {
+    const resp = await apiFetch("/api/settings");
+    const data = await resp.json();
+    const server = data.settings || {};
+    if (Object.keys(server).length) {
+      applyForm(server);
+    } else {
+      // 服务器尚无设置：先回填本机旧值，并作为初始值同步上去
+      applyForm(local);
+      saveForm();
+    }
+    try { localStorage.setItem(FORM_KEY, JSON.stringify(collectFormData())); } catch (e) { /* 忽略 */ }
+  } catch (e) {
+    applyForm(local);
+  }
+}
+
+function saveForm() {
+  const data = collectFormData();
+  try { localStorage.setItem(FORM_KEY, JSON.stringify(data)); } catch (e) { /* 忽略 */ }
+  if (formTimer) clearTimeout(formTimer);
+  formTimer = setTimeout(async () => {
+    try {
+      await apiFetch("/api/settings", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings: data })
+      });
+    } catch (e) { /* 后端不可达时保留本机缓存 */ }
+  }, 600);
+}
+
+// 记事本：正文存服务器下载卷，多设备共享同一份；localStorage 仅作离线兜底
+let noteTimer = null;
+
+async function loadNote() {
+  const el = $("note");
+  if (!el) return;
+  let local = "";
+  try { local = localStorage.getItem(NOTE_KEY) || ""; } catch (e) { /* 忽略 */ }
+  try {
+    const resp = await apiFetch("/api/note");
+    const data = await resp.json();
+    const server = data.text || "";
+    if (!server && local) {
+      // 服务器尚无内容：把本机旧笔记作为初始值同步上去，避免覆盖丢失
+      el.value = local;
+      saveNote();
+      $("note-status").textContent = "已把本机笔记同步到服务器";
+    } else {
+      el.value = server;
+      try { localStorage.setItem(NOTE_KEY, el.value); } catch (e) { /* 忽略 */ }
+      $("note-status").textContent = "已同步到服务器";
+    }
+  } catch (e) {
+    el.value = local;
+  }
+}
+
 function saveNote() {
   const el = $("note");
   if (!el) return;
-  try {
-    localStorage.setItem(NOTE_KEY, el.value);
-    $("note-status").textContent = "已自动保存";
-  } catch (e) { $("note-status").textContent = "保存失败：浏览器存储已满"; }
-}
-
-function restoreNote() {
-  const el = $("note");
-  if (!el) return;
-  try { el.value = localStorage.getItem(NOTE_KEY) || ""; } catch (e) { el.value = ""; }
+  const text = el.value;
+  try { localStorage.setItem(NOTE_KEY, text); } catch (e) { /* 忽略 */ }
+  $("note-status").textContent = "保存中…";
+  if (noteTimer) clearTimeout(noteTimer);
+  noteTimer = setTimeout(async () => {
+    try {
+      await apiFetch("/api/note", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text })
+      });
+      $("note-status").textContent = "已自动保存";
+    } catch (e) {
+      $("note-status").textContent = "保存到服务器失败，已存本机";
+    }
+  }, 600);
 }
 
 function authHeaders() {
@@ -590,8 +663,8 @@ async function init() {
   if (!me.initialized) { showSetup(); return; }
   if (!token) { showLogin(); return; }
   showMain();
-  restoreForm();
-  restoreNote();
+  loadSettings();
+  loadNote();
   loadHistory();
   loadFeeds();
   loadCookies();
@@ -992,45 +1065,89 @@ async function loadHistory() {
   try {
     const resp = await apiFetch("/api/history");
     const all = await resp.json();
-    // 同一域名只保留最新一条（记录已按最新在前排序）
-    const seen = new Set();
-    const records = [];
+    // 按域名分组（all 已最新在前，组内顺序保持）
+    const groups = [];
+    const groupMap = new Map();
     for (const r of all) {
       const key = r.domain || r.url;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      records.push(r);
+      if (!groupMap.has(key)) {
+        const g = { key, records: [] };
+        groupMap.set(key, g);
+        groups.push(g);
+      }
+      groupMap.get(key).records.push(r);
     }
     const tbody = $("history-list");
     tbody.innerHTML = "";
-    if (!records.length) {
+    if (!groups.length) {
       tbody.innerHTML = '<tr><td colspan="9" class="muted">暂无历史记录</td></tr>';
       return;
     }
-    records.forEach(r => {
+    const mkBtn = (text, onClick) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "secondary";
+      b.textContent = text;
+      b.addEventListener("click", onClick);
+      return b;
+    };
+    const statusTextOf = s => ({ done: "完成", error: "失败", stopped: "已停止" }[s] || s);
+    groups.forEach(g => {
+      const latest = g.records[0];
+      const escUrl = escapeHtml(latest.url);
+      const time = (latest.finished_at || "").replace("T", " ");
+      const multi = g.records.length > 1;
+
+      // 主行：域名汇总（统计取最新一条，后端已按站点累计）
       const tr = document.createElement("tr");
-      const statusText = { done: "完成", error: "失败", stopped: "已停止" }[r.status] || r.status;
-      const time = (r.finished_at || "").replace("T", " ");
-      const escUrl = escapeHtml(r.url);
-      tr.innerHTML = `<td class="h-time muted">${time}</td>
-        <td class="h-site"><a href="${r.url}" target="_blank" title="${escUrl}">${escapeHtml(r.domain)}</a><div class="muted" title="${escUrl}">${r.url}</div></td>
-        <td class="h-num">${r.media_total}</td><td class="h-num" style="color:var(--ok)">${r.ok}</td>
-        <td class="h-num muted">${r.skipped}</td><td class="h-num" style="color:#b45309">${r.filtered}</td>
-        <td class="h-num err-text">${r.failed}</td><td class="h-status">${statusText}</td><td class="h-op"></td>`;
-      const delCell = tr.lastElementChild;
-      const dlBtn = document.createElement("button");
-      dlBtn.type = "button";
-      dlBtn.className = "secondary";
-      dlBtn.textContent = "重下";
-      dlBtn.addEventListener("click", () => redownload(r));
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "secondary";
-      delBtn.textContent = "删除";
-      delBtn.addEventListener("click", () => deleteHistory(r.id, r.domain));
-      delCell.appendChild(dlBtn);
-      delCell.appendChild(delBtn);
+      tr.className = "hist-group";
+      tr.innerHTML = `
+        <td class="h-time muted">${time}</td>
+        <td class="h-site">
+          <div class="group-name">
+            <span class="hist-arrow ${multi ? "" : "hidden"}">▸</span>
+            <a href="${latest.url}" target="_blank" title="${escUrl}">${escapeHtml(latest.domain)}</a>
+            <span class="hist-badge">${g.records.length} 次</span>
+          </div>
+          <div class="muted" title="${escUrl}">${latest.url}</div>
+        </td>
+        <td class="h-num">${latest.media_total}</td><td class="h-num" style="color:var(--ok)">${latest.ok}</td>
+        <td class="h-num muted">${latest.skipped}</td><td class="h-num" style="color:#b45309">${latest.filtered}</td>
+        <td class="h-num err-text">${latest.failed}</td><td class="h-status">${statusTextOf(latest.status)}</td><td class="h-op"></td>`;
+
+      const opCell = tr.lastElementChild;
+      opCell.appendChild(mkBtn("重下", () => redownload(latest)));
+      opCell.appendChild(mkBtn("删除", () => deleteHistory(latest.id, latest.domain)));
+
+      // 子行：该域名其余各次下载明细
+      const childRows = g.records.slice(1).map(r => {
+        const cTime = (r.finished_at || "").replace("T", " ");
+        const cUrl = escapeHtml(r.url);
+        const cTr = document.createElement("tr");
+        cTr.className = "hist-child hidden";
+        cTr.innerHTML = `
+          <td class="h-time muted">${cTime}</td>
+          <td class="h-site"><span class="muted" title="${cUrl}">${r.url}</span></td>
+          <td class="h-num">${r.media_total}</td><td class="h-num" style="color:var(--ok)">${r.ok}</td>
+          <td class="h-num muted">${r.skipped}</td><td class="h-num" style="color:#b45309">${r.filtered}</td>
+          <td class="h-num err-text">${r.failed}</td><td class="h-status">${statusTextOf(r.status)}</td><td class="h-op"></td>`;
+        const cOp = cTr.lastElementChild;
+        cOp.appendChild(mkBtn("删除", () => deleteHistory(r.id, r.domain)));
+        return cTr;
+      });
+
+      // 点击主行（不含按钮/链接）展开收起
+      const arrow = tr.querySelector(".hist-arrow");
+      let open = false;
+      tr.addEventListener("click", (e) => {
+        if (e.target.closest("button") || e.target.closest("a")) return;
+        open = !open;
+        arrow && arrow.classList.toggle("open", open);
+        childRows.forEach(c => c.classList.toggle("hidden", !open));
+      });
+
       tbody.appendChild(tr);
+      childRows.forEach(c => tbody.appendChild(c));
     });
   } catch (e) { console.error("history", e); }
 }
