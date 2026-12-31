@@ -37,6 +37,13 @@ ITEMS_KEEP = 500
 HISTORY_ITEMS_KEEP = 100
 # 运行中任务的历史记录定时落盘间隔（秒）：不等任务结束就写，容器崩溃 / 被重建时最多丢这段时间的统计
 HISTORY_AUTOSAVE_SEC = 30
+# 运行中任务的关键计数（总数/成功/跳过/过滤/失败）每隔几秒写进一个很小的实时文件，
+# 容器被杀 / 断电最多只丢这几秒；完整历史（含文件明细，文件较大）仍按 HISTORY_AUTOSAVE_SEC 落盘
+HISTORY_LIVE_SEC = 2
+HISTORY_LIVE_FILE = os.path.join(config.STATE_DIR, ".history_live.json")
+HISTORY_LIVE_KEYS = ("id", "url", "domain", "created_at", "max_depth", "max_pages", "mode",
+                     "status", "media_total", "ok", "skipped", "filtered", "failed")
+HISTORY_STAT_KEYS = ("media_total", "ok", "skipped", "filtered", "failed")
 
 # 账号体系持久化文件（密码哈希 + 已登录会话，存放在程序级记录目录）
 AUTH_FILE = os.path.join(config.STATE_DIR, ".auth.json")
@@ -128,6 +135,71 @@ def _save_history(records: list[dict]) -> None:
     os.replace(tmp, HISTORY_FILE)
 
 
+def _accumulate_stats(record: dict, history: list[dict]) -> None:
+    """同站点链式累计：取该域名最近一条历史（不含本条），把其累计值叠加到本条上。
+    只沿最近一条累加，避免把多条旧记录重复相加造成二次膨胀。"""
+    prior = next((r for r in reversed(history)
+                  if r.get("domain") == record["domain"] and r.get("id") != record["id"]), None)
+    if prior:
+        for k in HISTORY_STAT_KEYS:
+            record[k] = int(record.get(k, 0) or 0) + int(prior.get(k, 0) or 0)
+
+
+def _load_history_live() -> dict | None:
+    try:
+        if os.path.isfile(HISTORY_LIVE_FILE):
+            with open(HISTORY_LIVE_FILE, encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and data.get("id"):
+                return data
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _write_history_live(task: dict) -> None:
+    """运行中任务只写关键计数字段（不含文件明细），文件很小，可高频覆盖写。"""
+    live = {k: task.get(k) for k in HISTORY_LIVE_KEYS}
+    live["domain"] = urlparse(task["url"]).netloc
+    live["saved_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+    tmp = HISTORY_LIVE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(live, fh, ensure_ascii=False)
+    os.replace(tmp, HISTORY_LIVE_FILE)
+
+
+def _clear_history_live(task_id: str | None = None) -> None:
+    """任务结束落盘或容器启动合并后删除实时文件，避免旧计数覆盖最终记录。"""
+    live = _load_history_live()
+    if live and (task_id is None or live.get("id") == task_id):
+        try:
+            os.remove(HISTORY_LIVE_FILE)
+        except OSError:
+            pass
+
+
+def _apply_history_live(history: list[dict]) -> bool:
+    """把实时文件的计数合并进历史列表（内存操作，不落盘）：
+    已有同任务 id 的记录则用实时值覆盖其计数；还没有则新建一条。返回是否有改动。"""
+    live = _load_history_live()
+    if not live:
+        return False
+    record = next((r for r in history if r.get("id") == live["id"]), None)
+    if record is None:
+        record = {k: live.get(k) for k in HISTORY_LIVE_KEYS if k != "domain"}
+        record["domain"] = live.get("domain") or urlparse(live.get("url", "")).netloc
+        record["items"] = []
+        history.append(record)
+    for k in HISTORY_STAT_KEYS:
+        record[k] = int(live.get(k, 0) or 0)
+    if live.get("status"):
+        record["status"] = live["status"]
+    if live.get("saved_at"):
+        record["finished_at"] = live["saved_at"]
+    _accumulate_stats(record, history)
+    return True
+
+
 def _record_history(task: dict) -> None:
     """任务结束后，把站点级统计与文件摘要写入持久化历史记录。"""
     items = [
@@ -156,17 +228,11 @@ def _record_history(task: dict) -> None:
         "items": items,
     }
     with tasks_lock:
-        history = _load_history()
-        history = [r for r in history if r.get("id") != task["id"]]
-        # 同站点链式累计：取该域名最近一条历史，把其累计值叠加到本次快照上。
-        # 只沿最近一条累加，避免把多条旧记录重复相加造成二次膨胀。
-        stat_keys = ("media_total", "ok", "skipped", "filtered", "failed")
-        prior = next((r for r in reversed(history) if r.get("domain") == record["domain"]), None)
-        if prior:
-            for k in stat_keys:
-                record[k] = int(record.get(k, 0) or 0) + int(prior.get(k, 0) or 0)
+        history = [r for r in _load_history() if r.get("id") != task["id"]]
+        _accumulate_stats(record, history)
         history.append(record)
         _save_history(history)
+    _clear_history_live(task["id"])
 
 
 # 批量站点队列持久化文件（关闭网页 / 重启容器后仍能按清单自动续跑）
@@ -506,14 +572,19 @@ def _rss_scheduler_loop() -> None:
 
 def _run_task(task_id: str) -> None:
     task = tasks[task_id]
-    # 历史记录定时落盘：运行中每 HISTORY_AUTOSAVE_SEC 秒写一次（按任务 id 覆盖同一条），
-    # 容器被杀 / 重建时本轮记录仍能保留到中断前，不再只有任务结束才有记录
+    # 历史记录落盘：关键计数每 HISTORY_LIVE_SEC 秒写一次实时小文件（接口读取时叠加显示），
+    # 完整记录（含文件明细）每 HISTORY_AUTOSAVE_SEC 秒写一次；容器被杀 / 重建最多丢几秒计数
     autosave_stop = threading.Event()
 
     def _autosave_loop() -> None:
-        while not autosave_stop.wait(HISTORY_AUTOSAVE_SEC):
+        full_every = max(1, HISTORY_AUTOSAVE_SEC // HISTORY_LIVE_SEC)
+        ticks = 0
+        while not autosave_stop.wait(HISTORY_LIVE_SEC):
+            ticks += 1
             try:
-                _record_history(task)
+                _write_history_live(task)
+                if ticks % full_every == 0:
+                    _record_history(task)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -932,8 +1003,11 @@ def list_tasks():
 
 @app.get("/api/history")
 def list_history():
-    """返回持久化的历史下载站点记录（最新在前）。"""
-    return list(reversed(_load_history()))
+    """返回持久化的历史下载站点记录（最新在前）。运行中任务的计数用实时文件覆盖；
+    列表不带文件明细（体积大），单条明细走 /api/history/{id}。"""
+    history = _load_history()
+    _apply_history_live(history)
+    return [{k: v for k, v in r.items() if k != "items"} for r in reversed(history)]
 
 
 @app.get("/api/history/{record_id}")
@@ -1128,15 +1202,17 @@ def index():
 
 
 def _mark_interrupted_history() -> None:
-    """容器启动：上次被杀时仍在运行的任务线程已不存在，把其历史记录标为「已中断」，保留中断前的统计。"""
+    """容器启动：上次被杀时仍在运行的任务线程已不存在，把其历史记录标为「已中断」，保留中断前的统计。
+    先把实时文件里的最后计数合并进去，再落盘并删除实时文件。"""
     history = _load_history()
-    changed = False
+    changed = _apply_history_live(history)
     for r in history:
         if r.get("status") in ("pending", "scraping", "downloading"):
             r["status"] = "interrupted"
             changed = True
     if changed:
         _save_history(history)
+    _clear_history_live()
 
 
 @app.on_event("startup")
