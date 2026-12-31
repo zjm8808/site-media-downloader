@@ -133,7 +133,7 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>站点媒体批量下载器 <span class="muted" id="appVersion" style="font-size:13px;font-weight:normal">v1.11.3</span></h1>
+  <h1>站点媒体批量下载器 <span class="muted" id="appVersion" style="font-size:13px;font-weight:normal">v1.11.4</span></h1>
   <p class="tip">输入站点首页，无头浏览器自动递归抓取同域页面中的图片 / 视频；保存目录为
     <code>站点域名/页面标题/</code>。可设置图片最小宽高、最小大小和视频最小大小进行过滤。
     请仅下载你有权获取的资源，并遵守站点版权与 robots 规则。</p>
@@ -477,11 +477,13 @@
 const $ = id => document.getElementById(id);
 const TOKEN_KEY = "smd_token";
 let pollTimer = null;
+let histTicks = 0;    // 轮询计数，用于节流刷新历史记录
 let currentTaskId = null;
 let token = localStorage.getItem(TOKEN_KEY) || "";
 let gallery = [];   // 当前任务可预览媒体 [{rel,name,type}]
 let lbIndex = 0;
 let batchState = null;  // 后端当前批次状态（/api/batch），关闭网页 / 重启后由后端续跑
+const openGroups = new Set();  // 历史记录里已展开的域名分组（自动刷新后保持展开）
 let allItems = [];      // 当前任务全部条目（分页基于这份清单，看图器仍走全集）
 let page = 1;
 let pageSize = +(localStorage.getItem("smd_page_size") || 20);
@@ -895,6 +897,8 @@ async function poll() {
     }
   } catch (e) { if (e.message === "unauthorized") return; }
   if (t) render(t);
+  // 批次运行中：历史记录每 4 次轮询（约 6 秒）刷新一次，让「历史下载站点」的计数跟着实时走
+  if (batchState && batchState.active && ++histTicks % 4 === 0) loadHistory();
   if (batchState && !batchState.active) {
     // 整批结束（完成 / 已停止）
     clearInterval(pollTimer);
@@ -1144,18 +1148,23 @@ async function loadHistory() {
         return cTr;
       });
 
-      // 点击主行（不含按钮/链接）展开收起
+      // 点击主行（不含按钮/链接）展开收起；展开状态按域名记忆，历史自动刷新后保持
       const arrow = tr.querySelector(".hist-arrow");
-      let open = false;
+      let open = openGroups.has(g.key);
+      const applyOpen = () => {
+        arrow && arrow.classList.toggle("open", open);
+        childRows.forEach(c => c.classList.toggle("hidden", !open));
+      };
       tr.addEventListener("click", (e) => {
         if (e.target.closest("button") || e.target.closest("a")) return;
         open = !open;
-        arrow && arrow.classList.toggle("open", open);
-        childRows.forEach(c => c.classList.toggle("hidden", !open));
+        open ? openGroups.add(g.key) : openGroups.delete(g.key);
+        applyOpen();
       });
 
       tbody.appendChild(tr);
       childRows.forEach(c => tbody.appendChild(c));
+      applyOpen();
     });
   } catch (e) { console.error("history", e); }
 }
