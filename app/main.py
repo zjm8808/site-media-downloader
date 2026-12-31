@@ -35,6 +35,8 @@ tasks_lock = threading.Lock()
 ITEMS_KEEP = 500
 # 历史记录里保留的文件摘要条数（历史表只展示统计，不全量落盘明细）
 HISTORY_ITEMS_KEEP = 100
+# 运行中任务的历史记录定时落盘间隔（秒）：不等任务结束就写，容器崩溃 / 被重建时最多丢这段时间的统计
+HISTORY_AUTOSAVE_SEC = 30
 
 # 账号体系持久化文件（密码哈希 + 已登录会话，存放在程序级记录目录）
 AUTH_FILE = os.path.join(config.STATE_DIR, ".auth.json")
@@ -504,6 +506,18 @@ def _rss_scheduler_loop() -> None:
 
 def _run_task(task_id: str) -> None:
     task = tasks[task_id]
+    # 历史记录定时落盘：运行中每 HISTORY_AUTOSAVE_SEC 秒写一次（按任务 id 覆盖同一条），
+    # 容器被杀 / 重建时本轮记录仍能保留到中断前，不再只有任务结束才有记录
+    autosave_stop = threading.Event()
+
+    def _autosave_loop() -> None:
+        while not autosave_stop.wait(HISTORY_AUTOSAVE_SEC):
+            try:
+                _record_history(task)
+            except Exception:  # noqa: BLE001
+                pass
+
+    threading.Thread(target=_autosave_loop, daemon=True).start()
     try:
         task["status"] = "scraping"
 
@@ -681,6 +695,7 @@ def _run_task(task_id: str) -> None:
         task["status"] = "error"
         task["logs"].append(f"{type(exc).__name__}: {exc}")
     finally:
+        autosave_stop.set()
         try:
             _record_history(task)
         except Exception as exc:  # noqa: BLE001
@@ -718,7 +733,9 @@ class ChangePasswordIn(BaseModel):
 
 @app.get("/api/me")
 def me():
-    return {"initialized": _initialized(), "auth_required": _initialized()}
+    # version 供页面标题显示，避免前端写死版本号与后端不一致
+    return {"initialized": _initialized(), "auth_required": _initialized(),
+            "version": config.APP_VERSION}
 
 
 class CookieIn(BaseModel):
@@ -1110,8 +1127,22 @@ def index():
         )
 
 
+def _mark_interrupted_history() -> None:
+    """容器启动：上次被杀时仍在运行的任务线程已不存在，把其历史记录标为「已中断」，保留中断前的统计。"""
+    history = _load_history()
+    changed = False
+    for r in history:
+        if r.get("status") in ("pending", "scraping", "downloading"):
+            r["status"] = "interrupted"
+            changed = True
+    if changed:
+        _save_history(history)
+
+
 @app.on_event("startup")
 def _on_startup():
+    # 容器重启后，先把上次未跑完任务的历史记录标为已中断，再恢复批次续跑
+    _mark_interrupted_history()
     # 容器重启后，从持久化清单恢复未完成批次并自动续跑
     _restore_batch()
     # 后台定时轮询 RSS 订阅，发现新条目自动排队下载

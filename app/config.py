@@ -1,7 +1,7 @@
 import os
 import shutil
 
-APP_VERSION = "1.11.2"
+APP_VERSION = "1.11.3"
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/data/downloads")
 
 # 程序级记录目录：历史下载站点、批次队列、表单设置、账号、站点 Cookie、RSS 订阅、记事本等记录文件的存放处。
