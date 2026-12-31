@@ -682,6 +682,8 @@ async function restoreRunningTask() {
     const b = await bResp.json();
     if (b.active) {
       batchState = b;
+      // 批次运行中：开始按钮保持置灰，避免重复提交
+      $("start-btn").disabled = true;
       $("task-card").classList.remove("hidden");
       poll();
       pollTimer = setInterval(poll, 1500);
@@ -692,6 +694,7 @@ async function restoreRunningTask() {
     const running = tasks.find(t => ["pending", "scraping", "downloading"].includes(t.status));
     if (running) {
       currentTaskId = running.id;
+      $("start-btn").disabled = true;
       $("task-card").classList.remove("hidden");
       poll();
       pollTimer = setInterval(poll, 1500);
@@ -733,6 +736,7 @@ async function submitSetup(e) {
     localStorage.setItem(TOKEN_KEY, token);
     showMain();
     loadHistory();
+    restoreRunningTask();
   } catch (e) { $("setup-err").textContent = "网络错误：" + e; }
 }
 
@@ -751,6 +755,7 @@ async function submitLogin(e) {
     localStorage.setItem(TOKEN_KEY, token);
     showMain();
     loadHistory();
+    restoreRunningTask();
   } catch (e) { $("login-err").textContent = "网络错误：" + e; }
 }
 
@@ -879,6 +884,8 @@ async function poll() {
   try {
     const bResp = await apiFetch("/api/batch");
     batchState = await bResp.json();
+    // 开始按钮与批次状态同步：运行中置灰，结束后由 finishBatch 恢复
+    $("start-btn").disabled = !!(batchState && batchState.active);
     updateBatchBadge();
     const cid = batchState.current_task_id;
     if (cid) {
