@@ -26,6 +26,7 @@ from . import browser_crawler, collector, config, cookie_store, downloader, feed
 app = FastAPI(title="Site Media Downloader", version=config.APP_VERSION)
 
 os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
+os.makedirs(config.STATE_DIR, exist_ok=True)
 
 tasks: dict[str, dict] = {}
 tasks_lock = threading.Lock()
@@ -35,8 +36,8 @@ ITEMS_KEEP = 500
 # 历史记录里保留的文件摘要条数（历史表只展示统计，不全量落盘明细）
 HISTORY_ITEMS_KEEP = 100
 
-# 账号体系持久化文件（密码哈希 + 已登录会话，存放在持久化下载卷下）
-AUTH_FILE = os.path.join(config.DOWNLOAD_DIR, ".auth.json")
+# 账号体系持久化文件（密码哈希 + 已登录会话，存放在程序级记录目录）
+AUTH_FILE = os.path.join(config.STATE_DIR, ".auth.json")
 
 
 def _load_auth() -> dict:
@@ -103,8 +104,8 @@ async def auth_middleware(request: Request, call_next):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
     return await call_next(request)
 
-# 历史站点记录持久化文件（放在持久化下载卷下，容器重启不丢失）
-HISTORY_FILE = os.path.join(config.DOWNLOAD_DIR, ".history.json")
+# 历史站点记录持久化文件（放在程序级记录目录，容器重启不丢失）
+HISTORY_FILE = os.path.join(config.STATE_DIR, ".history.json")
 
 
 def _load_history() -> list[dict]:
@@ -167,7 +168,7 @@ def _record_history(task: dict) -> None:
 
 
 # 批量站点队列持久化文件（关闭网页 / 重启容器后仍能按清单自动续跑）
-BATCH_FILE = os.path.join(config.DOWNLOAD_DIR, ".batch_queue.json")
+BATCH_FILE = os.path.join(config.STATE_DIR, ".batch_queue.json")
 # 内存中的当前批次；磁盘为权威状态，重启后从磁盘恢复
 batch: dict | None = None
 
@@ -754,7 +755,7 @@ class NoteIn(BaseModel):
 
 @app.get("/api/note")
 def get_note():
-    """返回记事本正文（存于服务器下载卷，多设备共享同一份）。"""
+    """返回记事本正文（存于服务器记录目录，多设备共享同一份）。"""
     return {"text": note_store.get()}
 
 
@@ -770,7 +771,7 @@ class SettingsIn(BaseModel):
 
 @app.get("/api/settings")
 def get_settings():
-    """返回表单偏好设置（存于服务器下载卷，多设备共享同一份）。"""
+    """返回表单偏好设置（存于服务器记录目录，多设备共享同一份）。"""
     return {"settings": settings_store.get_all()}
 
 
