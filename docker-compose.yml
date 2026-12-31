@@ -8,9 +8,14 @@ services:
     # host 模式下不能再写 ports 映射，服务直接监听宿主机 8090 端口。
     network_mode: host
     volumes:
-      # 媒体文件统一保存到专属目录（容器内 /data/downloads），不与 video 根目录其他文件混放
+      # 媒体文件统一保存到专属目录（容器内 /data/downloads），不与 video 根目录其他文件混放；
+      # 各站点的抓取/下载记录（.visited/.queue/.pending/.downloaded）跟随该站点图片放在同一文件夹
       - /volume2/video/media-downloads:/data/downloads
+      # 程序级记录（历史下载站点、批次队列、设置、账号、Cookie、RSS 订阅、记事本）放到安装目录下的 data，
+      # 与媒体文件分开；升级后首次启动会自动把旧位置的记录文件搬到这里
+      - /volume1/docker/site-media-downloader/data:/data/state
     environment:
+      - STATE_DIR=/data/state # 程序级记录目录（容器内路径，对应上面的 data 挂载）
       - MAX_DEPTH=3          # 递归抓取深度，1 表示只抓首页
       - MAX_PAGES=200        # 最多抓取页面数，防止整站过大
       - CONCURRENCY=8        # 下载并发数

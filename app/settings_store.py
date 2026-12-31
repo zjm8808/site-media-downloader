@@ -6,10 +6,10 @@ import threading
 
 from . import config
 
-# 表单偏好设置持久化：存放在下载卷下，容器重启、多设备访问都读取同一份。
+# 表单偏好设置持久化：存放在程序级记录目录，容器重启、多设备访问都读取同一份。
 # 结构为扁平 dict：{字段名: 值}，与前端 FORM_TEXT_IDS / types / mode / dir_mode 对应。
 
-SETTINGS_FILE = os.path.join(config.DOWNLOAD_DIR, ".settings.json")
+SETTINGS_FILE = os.path.join(config.STATE_DIR, ".settings.json")
 
 _lock = threading.Lock()
 _cache: dict | None = None
@@ -37,7 +37,7 @@ def _load() -> dict:
 def _save(data: dict) -> None:
     global _cache
     try:
-        os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
+        os.makedirs(config.STATE_DIR, exist_ok=True)
         tmp = SETTINGS_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"settings": data}, fh, ensure_ascii=False, indent=2)

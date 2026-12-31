@@ -1,7 +1,49 @@
 import os
+import shutil
 
-APP_VERSION = "1.11.1"
+APP_VERSION = "1.11.2"
 DOWNLOAD_DIR = os.environ.get("DOWNLOAD_DIR", "/data/downloads")
+
+# 程序级记录目录：历史下载站点、批次队列、表单设置、账号、站点 Cookie、RSS 订阅、记事本等记录文件的存放处。
+# 未配置 STATE_DIR（空串）时沿用下载目录，兼容只挂载下载目录的部署；配置后与媒体文件分开存放，
+# 下载目录里只剩各站点的图片/视频及其站点级记录（已访问页面、待抓队列、已下载清单）。
+STATE_DIR = os.environ.get("STATE_DIR", "").strip() or DOWNLOAD_DIR
+
+# 程序级记录文件名清单：升级后首次启动时，把这些文件从旧位置（下载目录根）搬到记录目录
+STATE_FILES = (
+    ".auth.json",        # 账号与登录会话
+    ".history.json",     # 历史下载站点记录
+    ".batch_queue.json", # 批量站点任务队列
+    ".settings.json",    # 表单偏好设置
+    ".cookies.json",     # 站点登录 Cookie
+    ".feeds.json",       # RSS 订阅列表
+    ".rss_queue.json",   # RSS 待跑队列
+    ".note.json",        # 记事本
+)
+
+
+def migrate_legacy_state() -> None:
+    """记录目录与下载目录不同时，把旧版存放在下载目录根的记录文件搬到记录目录。
+
+    目标位置已有同名文件时不动旧文件（以记录目录为准）；跨文件系统时退回复制后删除。
+    """
+    if os.path.abspath(STATE_DIR) == os.path.abspath(DOWNLOAD_DIR):
+        return
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+    except Exception:  # noqa: BLE001
+        return
+    for name in STATE_FILES:
+        src = os.path.join(DOWNLOAD_DIR, name)
+        dst = os.path.join(STATE_DIR, name)
+        try:
+            if os.path.isfile(src) and not os.path.exists(dst):
+                try:
+                    os.replace(src, dst)
+                except OSError:
+                    shutil.move(src, dst)
+        except Exception:  # noqa: BLE001
+            pass
 
 DEFAULT_MAX_DEPTH = int(os.environ.get("MAX_DEPTH", "3"))
 DEFAULT_MAX_PAGES = int(os.environ.get("MAX_PAGES", "200"))
@@ -103,3 +145,6 @@ IMAGE_EXT = {
 VIDEO_EXT = {
     "mp4", "webm", "mov", "mkv", "avi", "m4v", "ts", "flv", "wmv", "mpeg", "mpg",
 }
+
+# 模块加载时先完成旧记录文件迁移，保证后续各模块首次读取就落在记录目录
+migrate_legacy_state()

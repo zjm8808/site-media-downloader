@@ -6,10 +6,10 @@ import threading
 
 from . import config
 
-# 记事本内容持久化：存放在下载卷下，容器重启、多设备访问都读取同一份，
+# 记事本内容持久化：存放在程序级记录目录，容器重启、多设备访问都读取同一份，
 # 不再依赖各浏览器本地存储。结构 {"text": "<记事本正文>"}。
 
-NOTE_FILE = os.path.join(config.DOWNLOAD_DIR, ".note.json")
+NOTE_FILE = os.path.join(config.STATE_DIR, ".note.json")
 
 _lock = threading.Lock()
 _cache: str | None = None
@@ -35,7 +35,7 @@ def _load() -> str:
 def _save(text: str) -> None:
     global _cache
     try:
-        os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
+        os.makedirs(config.STATE_DIR, exist_ok=True)
         tmp = NOTE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"text": text}, fh, ensure_ascii=False, indent=2)

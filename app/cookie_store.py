@@ -6,11 +6,11 @@ import threading
 
 from . import config
 
-# 站点登录 Cookie 持久化：按平台 key 分组存放在下载卷下，容器重启不丢失。
+# 站点登录 Cookie 持久化：按平台 key 分组存放在程序级记录目录，容器重启不丢失。
 # 结构 {"cookies": {<platform_key>: "<cookie 字符串>"}}
 # 仅在本机部署环境保存，不外发；前端接口不回显敏感值，只标注是否已填。
 
-COOKIE_FILE = os.path.join(config.DOWNLOAD_DIR, ".cookies.json")
+COOKIE_FILE = os.path.join(config.STATE_DIR, ".cookies.json")
 
 _lock = threading.Lock()
 _cache: dict[str, str] | None = None
@@ -37,7 +37,7 @@ def _load() -> dict[str, str]:
 def _save(data: dict[str, str]) -> None:
     global _cache
     try:
-        os.makedirs(config.DOWNLOAD_DIR, exist_ok=True)
+        os.makedirs(config.STATE_DIR, exist_ok=True)
         tmp = COOKIE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"cookies": data}, fh, ensure_ascii=False, indent=2)

@@ -12,9 +12,9 @@ import requests
 
 from . import config
 
-# RSS 订阅与待跑队列持久化文件（放在持久化下载卷下，容器重启不丢失）
-FEEDS_FILE = os.path.join(config.DOWNLOAD_DIR, ".feeds.json")
-RSS_QUEUE_FILE = os.path.join(config.DOWNLOAD_DIR, ".rss_queue.json")
+# RSS 订阅与待跑队列持久化文件（放在程序级记录目录，容器重启不丢失）
+FEEDS_FILE = os.path.join(config.STATE_DIR, ".feeds.json")
+RSS_QUEUE_FILE = os.path.join(config.STATE_DIR, ".rss_queue.json")
 
 _lock = threading.Lock()
 
